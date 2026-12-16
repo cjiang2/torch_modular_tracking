@@ -1,14 +1,32 @@
 import torch
 from torch import Tensor, nn
 
-from .appearance import NCC, SSD
+from .appearance import (
+    CCRE, KLD, MI, NCC, RSCV, SAD, SCV, SPSS, SSD, SSIM, ZNCC,
+    Charbonnier, GemanMcClure, PerChannelNCC,
+)
 from .errors import TrackingError
 from .ops.sampling import in_frame, reference_grid
 from .solvers import ESM, FALK, FCLK, IALK, ICLK
 from .warps import ASRT, AST, IST, Affine, Homography, Isometry, Similitude, Translation
 
 
-_APPEARANCE = {"ssd": SSD, "ncc": NCC}
+_APPEARANCE = {
+    "ssd": SSD,
+    "ncc": NCC,
+    "per_channel_ncc": PerChannelNCC,
+    "zncc": ZNCC,
+    "spss": SPSS,
+    "ssim": SSIM,
+    "scv": SCV,
+    "rscv": RSCV,
+    "sad": SAD,
+    "charbonnier": Charbonnier,
+    "geman_mcclure": GemanMcClure,
+    "kld": KLD,
+    "mi": MI,
+    "ccre": CCRE,
+}
 _WARPS = {
     "translation": Translation,
     "isometry": Isometry,
@@ -100,6 +118,8 @@ class Tracker(nn.Module):
         vertices, points = reference_grid(image, region, self.resolution)
         if len(points) < self.warp.size:
             raise ValueError("too few samples for this motion model; increase resolution")
+        if isinstance(self.appearance, PerChannelNCC):
+            self.appearance.channels = image.shape[0]
         template = self.solver.prepare(image, points)
         self.state = self.warp.identity(points)
         self.vertices, self.points, self.template = vertices, points, template

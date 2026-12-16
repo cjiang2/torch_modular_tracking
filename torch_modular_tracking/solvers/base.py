@@ -12,7 +12,7 @@ class BaseSM(torch.nn.Module):
     """Align a fixed template to a grayscale or RGB frame by refining the warp state.
 
     N reference points give N*C scalar observations, interleaved by point.
-    All channels share the same D warp parameters and (N*C, D) residual Jacobian.
+    All channels share the same D warp parameters and (N*C, D) pixel Jacobian.
 
     Stop after max_iters steps or when the RMS motion of the samples falls below
     epsilon pixels. Set epsilon to zero to run a fixed number of steps.
@@ -49,14 +49,15 @@ class BaseSM(torch.nn.Module):
     def template_linearization(
         self, frame: torch.Tensor, points: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the template and its residual Jacobian for ICLK and ESM."""
+        """Cache the template derivative up to the first pair-dependent operation."""
         template, gradient = sample_with_gradient(frame, points)
         identity = self.warp.identity(points)
         observation_points = self._repeat_points_per_channel(frame, points)
         pixel_jacobian = self.warp.pixel_jacobian(observation_points, identity, gradient)
 
-        # At identity both patches equal the template. Moving the template rather
-        # than the current patch reverses the sign of the residual derivative.
+        # Moving the template rather than the current patch reverses the sign.
+        if self.appearance.reweight:
+            return template, -pixel_jacobian
         _, jacobian = self.appearance.linearize(template, template, pixel_jacobian)
         return template, -jacobian
 

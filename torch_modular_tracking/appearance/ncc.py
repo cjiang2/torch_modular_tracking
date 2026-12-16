@@ -25,10 +25,11 @@ class NCC(BaseAM):
 
     @staticmethod
     def _normalize(values: Tensor) -> tuple[Tensor, Tensor]:
-        centered = values - values.mean()
-        norm = centered.norm()
-        noise = 2 * torch.finfo(values.dtype).eps * values.abs().max()
-        if norm <= noise * values.numel() ** 0.5:
+        # PerChannelNCC supplies one column per channel instead of a vector.
+        centered = values - values.mean(0)
+        norm = centered.norm(dim=0)
+        noise = 2 * torch.finfo(values.dtype).eps * values.abs().amax(0)
+        if (norm <= noise * len(values) ** 0.5).any():
             raise TrackingError("NCC needs a patch with nonzero contrast")
         return centered / norm, norm
 
@@ -47,7 +48,8 @@ class NCC(BaseAM):
 
         centered = pixel_jacobian - pixel_jacobian.mean(0)
         # Differentiating normalization removes the change along the unit vector.
-        tangent = centered - unit[:, None] * (unit @ centered)
+        tangent = centered - unit[..., None] * (unit[..., None] * centered).sum(0)
         # If C ≈ aT + b, IALK's template gradient lacks the factor a.
         # Dividing by ‖T − mean(T)‖ instead cancels that gain.
-        return residual, tangent / (reference_norm if template_gradient else norm)
+        scale = reference_norm if template_gradient else norm
+        return residual, tangent / scale[..., None]
