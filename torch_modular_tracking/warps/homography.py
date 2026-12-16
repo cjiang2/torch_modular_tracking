@@ -6,16 +6,28 @@ from .base import BaseSSM
 
 
 class Homography(BaseSSM):
-    """First eight entries of H − I in row-major order, with H[2, 2] = 1."""
+    r"""Projective warp with state $p = (p_0, \ldots, p_7)$ in row-major order.
+
+    $$
+    H(p) = \begin{bmatrix}
+        1 + p_0 & p_1     & p_2 \\
+        p_3     & 1 + p_4 & p_5 \\
+        p_6     & p_7     & 1
+    \end{bmatrix}
+    $$
+
+    For each pixel $(x, y)$, divide both transformed coordinates by
+    $z = p_6 x + p_7 y + 1$.
+    """
 
     size = 8
 
-    def matrix(self, state: Tensor) -> Tensor:
+    def state_to_matrix(self, state: Tensor) -> Tensor:
         matrix = torch.eye(3, device=state.device, dtype=state.dtype)
         matrix.view(-1)[:8] += state
         return matrix
 
-    def from_matrix(self, matrix: Tensor) -> Tensor:
+    def matrix_to_state(self, matrix: Tensor) -> Tensor:
         # Composition and inversion can change the arbitrary projective scale.
         if not torch.isfinite(matrix[2, 2]) or matrix[2, 2].abs() <= 1e-8:
             raise TrackingError("cannot normalize the homography")
@@ -32,17 +44,17 @@ class Homography(BaseSSM):
         return xy, z
 
     def forward(self, points: Tensor, state: Tensor) -> Tensor:
-        matrix = self.matrix(state)
+        matrix = self.state_to_matrix(state)
         self._validate(matrix)
         return self._project(points, matrix)[0]
 
     def spatial_jacobian(self, points: Tensor, state: Tensor) -> Tensor:
-        matrix = self.matrix(state)
+        matrix = self.state_to_matrix(state)
         xy, z = self._project(points, matrix)
         return (matrix[:2, :2] - xy[:, :, None] * matrix[2, :2]) / z[:, None, None]
 
     def pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
-        xy, z = self._project(points, self.matrix(state))
+        xy, z = self._project(points, self.state_to_matrix(state))
         x, y = points.T
         gx, gy = gradient.T
         # The last two parameters change the denominator of both coordinates.

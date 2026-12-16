@@ -21,4 +21,4 @@ class FCLK(BaseSM):
         residual, jacobian = self.appearance.linearize(template, current, pixel_jacobian)
 
         delta = self.solve(residual, jacobian)
-        return self.warp.compose(state, delta)
+        return self.warp.compositional_update(state, delta)

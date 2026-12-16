@@ -32,4 +32,4 @@ class ESM(BaseSM):
         # Subtract it so both derivatives describe the same direction of motion.
         mean_jacobian = 0.5 * (current_jacobian - self.template_jacobian)
         delta = self.solve(residual, mean_jacobian)
-        return self.warp.compose(state, delta)
+        return self.warp.compositional_update(state, delta)

@@ -33,4 +33,4 @@ class ICLK(BaseSM):
 
         # The increment moved the template, so the current warp needs its inverse.
         inverse_delta = self.warp.inverse(delta)
-        return self.warp.compose(state, inverse_delta)
+        return self.warp.compositional_update(state, inverse_delta)
