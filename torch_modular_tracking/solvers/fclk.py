@@ -17,7 +17,8 @@ class FCLK(BaseSM):
     ) -> torch.Tensor:
         """Fit a local warp using the current image and compose it on the right."""
         current, gradient = sample_with_gradient(frame, warped)
-        pixel_jacobian = self.compositional_pixels(points, state, gradient)
+        derivative = getattr(self.warp, "compositional_pixel_jacobian", self.compositional_pixels)
+        pixel_jacobian = derivative(points, state, gradient)
         residual, jacobian = self.appearance.linearize(template, current, pixel_jacobian)
 
         delta = self.solve(residual, jacobian)

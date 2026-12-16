@@ -25,7 +25,8 @@ class ESM(BaseSM):
     ) -> torch.Tensor:
         """Fit a local warp using derivatives from both the current image and template."""
         current, gradient = sample_with_gradient(frame, warped)
-        pixel_jacobian = self.compositional_pixels(points, state, gradient)
+        derivative = getattr(self.warp, "compositional_pixel_jacobian", self.compositional_pixels)
+        pixel_jacobian = derivative(points, state, gradient)
         residual, current_jacobian = self.appearance.linearize(template, current, pixel_jacobian)
 
         # The template derivative has the opposite sign in the residual.

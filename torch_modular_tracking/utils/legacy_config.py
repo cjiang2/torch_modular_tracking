@@ -10,7 +10,11 @@ _ALIASES = {
     "sm": {"fa": "falk", "ia": "ialk", "fc": "fclk", "ic": "iclk"},
     "ssm": {
         "2": "translation", "trans": "translation",
+        "3": "isometry", "iso": "isometry",
+        "3s": "ist",
         "4": "similitude", "sim": "similitude",
+        "4s": "ast",
+        "5": "asrt",
         "6": "affine", "aff": "affine",
         "8": "homography", "hom": "homography",
     },
