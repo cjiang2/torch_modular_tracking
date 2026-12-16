@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from .base import BaseSSM
+from .base import Warp, rows
 
 
-class Isometry(BaseSSM):
+class Isometry(Warp):
     r"""Rigid motion with state $p = (t_x, t_y, \theta)$, angle in radians.
 
     $$
@@ -16,22 +16,21 @@ class Isometry(BaseSSM):
     $$
     """
 
-    size = 3
+    dof = 3
 
-    def state_to_matrix(self, state: Tensor) -> Tensor:
-        tx, ty, theta = state
+    def to_matrix(self, state: Tensor) -> Tensor:
+        matrix = super().to_matrix(state)
+        theta = state[2]
         c, s = theta.cos(), theta.sin()
-        matrix = torch.eye(3, device=state.device, dtype=state.dtype)
-        matrix[0] = torch.stack((c, -s, tx))
-        matrix[1] = torch.stack((s, c, ty))
+        matrix[:2, :2] = torch.stack((c, -s, s, c)).reshape(2, 2)
         return matrix
 
-    def matrix_to_state(self, matrix: Tensor) -> Tensor:
+    def from_matrix(self, matrix: Tensor) -> Tensor:
         theta = torch.atan2(matrix[1, 0], matrix[0, 0])
         return torch.stack((matrix[0, 2], matrix[1, 2], theta))
 
-    def pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
+    def jacobian(self, points: Tensor, state: Tensor) -> Tensor:
         # The angle derivative is perpendicular to the rotated, untranslated point.
         rx, ry = (points @ self.spatial_jacobian(points, state).T).T
-        gx, gy = gradient.T
-        return torch.stack((gx, gy, gy * rx - gx * ry), 1)
+        one, zero = torch.ones_like(rx), torch.zeros_like(rx)
+        return rows((one, zero, -ry), (zero, one, rx))

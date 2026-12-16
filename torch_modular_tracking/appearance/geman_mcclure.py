@@ -2,10 +2,10 @@ from math import isfinite, sqrt
 
 from torch import Tensor
 
-from .base import BaseAM
+from .base import Appearance
 
 
-class GemanMcClure(BaseAM):
+class GemanMcClure(Appearance):
     r"""Bounded robust penalty with scale $\sigma$ in intensity units.
 
     $$
@@ -13,21 +13,19 @@ class GemanMcClure(BaseAM):
     $$
     """
 
-    reweight = True
-
     def __init__(self, scale: float = 0.1):
         super().__init__()
         if not isfinite(scale) or scale <= 0:
             raise ValueError("scale must be positive and finite")
         self.scale = scale
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
+    def cost(self, template: Tensor, current: Tensor) -> Tensor:
         squared = (current - template).square()
         return (squared / (squared + self.scale**2)).sum()
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
+    def linearize(self, template, current, J_image=None, *, template_units=False):
         error = current - template
-        scale = sqrt(2) * self.scale / (error.square() + self.scale**2)
-        if pixel_jacobian is not None:
-            pixel_jacobian = scale[:, None] * pixel_jacobian
-        return scale * error, pixel_jacobian
+        weight = sqrt(2) * self.scale / (error.square() + self.scale**2)
+        residual = weight * error
+        J_residual = None if J_image is None else weight[:, None] * J_image
+        return residual, J_residual

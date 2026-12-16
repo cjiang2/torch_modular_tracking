@@ -3,13 +3,11 @@ from math import isfinite
 import torch
 from torch import Tensor
 
-from .base import BaseAM
+from .base import Appearance
 
 
-class HistogramAM(BaseAM):
+class HistogramAppearance(Appearance):
     """Cubic B-spline bin assignments shared by KLD, MI and CCRE."""
-
-    reweight = True
 
     def __init__(self, bins: int = 24, value_range: tuple[float, float] | None = None):
         super().__init__()
@@ -22,8 +20,10 @@ class HistogramAM(BaseAM):
         self.bins = bins
         self.value_range = value_range
 
-    def _assign(self, template: Tensor, current: Tensor) -> tuple[Tensor, Tensor]:
-        """Return (2, N, bins) weights and slopes on a common intensity axis."""
+    def _soft_bins(
+        self, template: Tensor, current: Tensor, *, derivatives=False
+    ) -> tuple[Tensor, Tensor | None]:
+        """Return (2, N, bins) weights and optional slopes on a common intensity axis."""
         values = torch.stack((template, current))
         if self.value_range is None:
             # Use the same bins in either order. Whole-unit bounds stay fixed
@@ -39,11 +39,16 @@ class HistogramAM(BaseAM):
         offset = positions[..., None] - centers
         radius = offset.abs()
         tail = (2 - radius).clamp_min(0)
-        weights = torch.where(radius < 1, 2 / 3 - radius.square() + radius**3 / 2, tail**3 / 6)
-        slope = torch.where(radius < 1, (1.5 * radius - 2) * offset, -0.5 * offset.sign() * tail.square())
-        inside = (values >= lo) & (values <= hi)
+        inner = radius < 1
+        weights = torch.where(inner, 2 / 3 - radius.square() + radius**3 / 2, tail**3 / 6)
         # Smooth each marginal before forming products. Empty bins stay finite
         # without introducing spurious dependence between constant patches.
         floor = 1e-8
         mass = 1 + self.bins * floor
-        return (weights + floor) / mass, slope * scale * inside[..., None] / mass
+        weights = (weights + floor) / mass
+        if not derivatives:
+            return weights, None
+
+        slope = torch.where(inner, (1.5 * radius - 2) * offset, -0.5 * offset.sign() * tail.square())
+        inside = (values >= lo) & (values <= hi)
+        return weights, slope * scale * inside[..., None] / mass

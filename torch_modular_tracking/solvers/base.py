@@ -1,143 +1,156 @@
 from math import isfinite
 
 import torch
+from torch import Tensor, nn
 
-from ..appearance import BaseAM
+from ..appearance import Appearance
 from ..errors import TrackingError
+from ..ops.projective import shift_origin
 from ..ops.sampling import in_frame, sample, sample_with_gradient
-from ..warps import BaseSSM
+from ..warps import Homography, Warp
 
 
-class BaseSM(torch.nn.Module):
+def image_jacobian(gradient: Tensor, J_warp: Tensor) -> Tensor:
+    """(N, K, 2) @ (N, 2, D) → (N*K, D), in the sampler's point-major order."""
+    return (gradient @ J_warp).flatten(0, 1)
+
+
+def balanced_qr(J: Tensor) -> tuple[Tensor, Tensor]:
+    """Factor J = QR, rejecting regions that cannot constrain all motion parameters."""
+    samples, dof = J.shape
+    # Translation and perspective columns can differ by orders of magnitude.
+    # Balance them for QR and the rank check, then restore their units in R.
+    norms = J.norm(dim=0)
+    if not (torch.isfinite(norms) & (norms > 0)).all():
+        raise TrackingError("singular or invalid image gradients in the tracked region")
+    Q, R = torch.linalg.qr(J / norms)
+    # Interpolation roundoff accumulates across samples, not just the rows of R.
+    rtol = max(samples**0.5, dof) * torch.finfo(R.dtype).eps
+    if torch.linalg.matrix_rank(R, rtol=rtol) < dof:
+        raise TrackingError("the tracked region cannot constrain this motion")
+    return Q, R * norms
+
+
+def solve(J: Tensor, b: Tensor) -> Tensor:
+    """Minimize ‖J δ − b‖² via R δ = Qᵀ b without forming JᵀJ."""
+    Q, R = balanced_qr(J)
+    rhs = Q.T @ b
+    return torch.linalg.solve_triangular(R, rhs[:, None], upper=True).squeeze(1)
+
+
+class Solver(nn.Module):
     """Align a fixed template to a grayscale or RGB frame by refining the warp state.
 
-    N reference points give N*C scalar observations, interleaved by point.
-    All channels share the same D warp parameters and (N*C, D) pixel Jacobian.
+    N reference points give N*K scalar observations, interleaved by point.
+    All K channels at one point share the same geometric derivative.
+
+    Homographies use the mean reference point as the solver origin by default.
+    Set center_target=False to solve directly in image coordinates.
 
     Stop after max_iters steps or when the RMS motion of the samples falls below
     epsilon pixels. Set epsilon to zero to run a fixed number of steps.
     """
 
+    needs_template_gradient = False
+    needs_current_gradient = True
+
     def __init__(
         self,
-        appearance: BaseAM,
-        warp: BaseSSM,
+        appearance: Appearance,
+        warp: Warp,
         *,
         max_iters: int = 30,
         epsilon: float = 0.01,
+        center_target: bool = True,
     ) -> None:
         super().__init__()
         if type(max_iters) is not int or max_iters < 1:
             raise ValueError("max_iters must be a positive integer")
         if type(epsilon) not in (float, int) or not isfinite(epsilon) or epsilon < 0:
             raise ValueError("epsilon must be a nonnegative finite pixel distance")
+        if not isinstance(center_target, bool):
+            raise ValueError("center_target must be a boolean")
         self.appearance = appearance
         self.warp = warp
         self.max_iters = max_iters
         self.epsilon = epsilon
+        self.center_target = center_target
+        self.register_buffer("center", None, persistent=False)
 
-    def prepare(self, frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
-        """Sample the reference frame once, before tracking subsequent frames."""
-        return sample(frame, points)
+    def prepare_template(self, frame: Tensor, points: Tensor) -> Tensor:
+        """Sample in image pixels, then differentiate in the solver coordinates X."""
+        if self.needs_template_gradient:
+            template, gradient_T = sample_with_gradient(frame, points)
+        else:
+            template, gradient_T = sample(frame, points), None
 
-    @staticmethod
-    def _repeat_points_per_channel(frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
-        """Repeat each (x, y) once per channel in the sampler's R1, G1, B1, R2, ... order."""
-        channels = frame.shape[0]
-        return points if channels == 1 else points.repeat_interleave(channels, dim=0)
+        center = None
+        if self.center_target and isinstance(self.warp, Homography):
+            center = points.mean(dim=0)
+        X = points if center is None else points - center
+        self._cache_derivatives(X, template, gradient_T)
+        self.center = center
+        return template
 
-    def template_linearization(
-        self, frame: torch.Tensor, points: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Cache the template derivative up to the first pair-dependent operation."""
-        template, gradient = sample_with_gradient(frame, points)
-        identity = self.warp.identity(points)
-        observation_points = self._repeat_points_per_channel(frame, points)
-        pixel_jacobian = self.warp.pixel_jacobian(observation_points, identity, gradient)
+    def _cache_derivatives(self, X: Tensor, template: Tensor, gradient_T: Tensor | None) -> None:
+        """Keep the fixed terms of this solver's step. FALK needs none."""
 
-        # Moving the template rather than the current patch reverses the sign.
-        if self.appearance.reweight:
-            return template, -pixel_jacobian
-        _, jacobian = self.appearance.linearize(template, template, pixel_jacobian)
-        return template, -jacobian
-
-    def compositional_pixels(
-        self, points: torch.Tensor, state: torch.Tensor, gradient: torch.Tensor
-    ) -> torch.Tensor:
-        """Differentiate sampled intensities for a local increment at identity."""
-        # In W_state(W_delta(x)), the increment acts on reference points first.
-        # Apply the chain rule to express the image gradient in that frame.
-        spatial_jacobian = self.warp.spatial_jacobian(points, state)
-        reference_gradient = (gradient[:, None, :] @ spatial_jacobian).squeeze(1)
-        identity = self.warp.identity(points)
-        return self.warp.pixel_jacobian(points, identity, reference_gradient)
-
-    @staticmethod
-    def factor(jacobian: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Factor J = QR, rejecting regions that cannot constrain all D parameters."""
-        num_samples, num_params = jacobian.shape
-
-        # Translation and perspective columns can differ by many orders of
-        # magnitude. Balance them for QR, then restore their units in R.
-        column_norms = jacobian.norm(dim=0)
-        if not (torch.isfinite(column_norms) & (column_norms > 0)).all():
-            raise TrackingError("singular or invalid image gradients in the tracked region")
-        q, r = torch.linalg.qr(jacobian / column_norms)
-
-        # Account for interpolation roundoff across N samples, not just D rows of R.
-        rtol = max(num_samples**0.5, num_params) * torch.finfo(r.dtype).eps
-        if torch.linalg.matrix_rank(r, rtol=rtol) < num_params:
-            raise TrackingError("the tracked region cannot constrain this motion")
-        return q, r * column_norms
-
-    def solve(self, residual: torch.Tensor, jacobian: torch.Tensor) -> torch.Tensor:
-        """Find the D-parameter increment minimizing ‖residual + J delta‖²."""
-        # With J = QR, solve R delta = −Qᵀ residual. Forming JᵀJ instead
-        # would square the condition number and amplify numerical errors.
-        q, r = self.factor(jacobian)
-        rhs = -(q.T @ residual)
-        return torch.linalg.solve_triangular(r, rhs[:, None], upper=True).squeeze(1)
+    def _template_jacobians(self, X: Tensor, template: Tensor, gradient_T: Tensor):
+        """Propagate a compositional increment at identity as far as the template allows."""
+        J_identity = self.warp.jacobian(X, self.warp.identity(X))
+        J_image_T = image_jacobian(gradient_T, J_identity)
+        J_residual_T = self.appearance.template_jacobian(template, J_image_T)
+        return J_identity, J_image_T, J_residual_T
 
     def step(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-        warped: torch.Tensor,
-    ) -> torch.Tensor:
-        """Use N*C reference points for derivatives and N warped sites for sampling."""
+        self, points: Tensor, state: Tensor, template: Tensor, current: Tensor, gradient: Tensor | None
+    ) -> Tensor:
+        """Refine the pixel motion using the current samples."""
         raise NotImplementedError
 
-    def forward(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-    ) -> torch.Tensor:
-        """Refine the starting state for one frame, keeping the reference points fixed."""
-        warped = self.warp(points, state)
-        if not in_frame(warped, frame):
+    def forward(self, frame: Tensor, points: Tensor, template: Tensor, state: Tensor) -> Tensor:
+        """Refine the starting pixel pose against the fixed template."""
+        center = self.center
+        X = points if center is None else points - center
+        if center is not None:
+            H = self.warp.to_matrix(state)
+            pose = self.warp.from_matrix(shift_origin(H, center))
+        else:
+            pose = state
+
+        def pixels(p: Tensor) -> Tensor:
+            warped = self.warp(X, p)
+            # Add the displacement to the original pixels so identity stays exact at borders.
+            return warped if center is None else points + (warped - X)
+
+        warped_points = pixels(pose)
+        if not in_frame(warped_points, frame):
             raise TrackingError("initial warp is outside the image")
 
-        # Expand only the Jacobian rows. Sample and measure motion once per site.
-        observation_points = self._repeat_points_per_channel(frame, points)
         for _ in range(self.max_iters):
+            if self.needs_current_gradient:
+                current, gradient = sample_with_gradient(frame, warped_points)
+            else:
+                current, gradient = sample(frame, warped_points), None
+
             try:
-                state = self.step(frame, observation_points, template, state, warped)
+                pose = self.step(X, pose, template, current, gradient)
             except torch.linalg.LinAlgError as exc:
                 raise TrackingError("could not solve the motion update") from exc
 
-            updated_points = self.warp(points, state)
+            updated_points = pixels(pose)
             if not in_frame(updated_points, frame):
                 raise TrackingError("invalid step: tracked points left the image")
 
             # A homography can fix all three triangle vertices yet move the interior.
             # Compare mean squared motion over the entire grid to the squared tolerance.
-            displacement = updated_points - warped
-            mean_squared_motion = displacement.square().sum(dim=1).mean()
-            if mean_squared_motion < self.epsilon**2:
-                break
-            warped = updated_points
-        return state
+            if self.epsilon:
+                displacement = updated_points - warped_points
+                if displacement.square().sum(dim=1).mean() < self.epsilon**2:
+                    break
+            warped_points = updated_points
+
+        if center is None:
+            return pose
+        H_centered = self.warp.to_matrix(pose)
+        return self.warp.from_matrix(shift_origin(H_centered, -center))

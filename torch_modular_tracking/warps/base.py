@@ -4,48 +4,42 @@ from torch import Tensor, nn
 from ..errors import TrackingError
 
 
-class BaseSSM(nn.Module):
-    """Direct motion parameters. The zero state maps reference pixels to themselves."""
+def rows(dx: tuple[Tensor, ...], dy: tuple[Tensor, ...]) -> Tensor:
+    """Stack the two coordinate derivatives as one 2×D matrix per site."""
+    return torch.stack(dx + dy, dim=1).unflatten(1, (2, len(dx)))
 
-    size: int
+
+class Warp(nn.Module):
+    """Map reference points to image coordinates. The zero state is identity."""
+
+    dof: int
 
     def identity(self, points: Tensor) -> Tensor:
-        return points.new_zeros(self.size)
+        return points.new_zeros(self.dof)
 
-    def state_to_matrix(self, state: Tensor) -> Tensor:
-        r"""Return the $3 \times 3$ homogeneous matrix $H(p)$ for state $p$.
+    def to_matrix(self, state: Tensor) -> Tensor:
+        """Build the homogeneous matrix, starting with the common translation.
 
-        Each reference pixel $(x, y)$ maps to a pixel in the current frame:
-
-        $$
-        \begin{bmatrix} u \\ v \\ z \end{bmatrix}
-        = H(p) \begin{bmatrix} x \\ y \\ 1 \end{bmatrix},
-        \qquad (x', y') = (u/z, v/z).
-        $$
+        Affine models fill in the linear block. Homography has its own parameter order.
         """
-        raise NotImplementedError
+        matrix = torch.eye(3, device=state.device, dtype=state.dtype)
+        matrix[:2, 2] = state[:2]
+        return matrix
 
-    def matrix_to_state(self, matrix: Tensor) -> Tensor:
+    def from_matrix(self, matrix: Tensor) -> Tensor:
         """Extract this warp's state vector from its 3×3 homogeneous matrix."""
         raise NotImplementedError
 
-    def additive_update(self, state: Tensor, delta: Tensor) -> Tensor:
-        """Add the increment directly to the current warp parameters."""
-        return state + delta
-
-    def compositional_update(self, state: Tensor, delta: Tensor) -> Tensor:
+    def compose(self, state: Tensor, delta: Tensor) -> Tensor:
         """Apply the local warp to reference points first, then the current warp."""
-        current_matrix = self.state_to_matrix(state)
-        delta_matrix = self.state_to_matrix(delta)
-        # With column vectors, the rightmost matrix acts first.
-        return self.matrix_to_state(current_matrix @ delta_matrix)
+        return self.from_matrix(self.to_matrix(state) @ self.to_matrix(delta))
 
     def inverse(self, state: Tensor) -> Tensor:
         """Return the state that undoes the current warp."""
-        matrix = self.state_to_matrix(state)
+        matrix = self.to_matrix(state)
         self._validate(matrix)
         try:
-            return self.matrix_to_state(torch.linalg.inv(matrix))
+            return self.from_matrix(torch.linalg.inv(matrix))
         except torch.linalg.LinAlgError as exc:
             raise TrackingError("cannot invert a singular warp") from exc
 
@@ -56,15 +50,23 @@ class BaseSSM(nn.Module):
             raise TrackingError("singular or nonfinite warp")
 
     def forward(self, points: Tensor, state: Tensor) -> Tensor:
-        """Warp N rows of (x, y) pixels. Affine models have a constant last row."""
-        matrix = self.state_to_matrix(state)
+        """Apply the affine map to N rows of (x, y) coordinates."""
+        matrix = self.to_matrix(state)
         self._validate(matrix)
         return points @ matrix[:2, :2].T + matrix[:2, 2]
 
     def spatial_jacobian(self, points: Tensor, state: Tensor) -> Tensor:
         """dW/d(x, y): one 2×2 matrix, or one per point for a homography."""
-        return self.state_to_matrix(state)[:2, :2]
+        return self.to_matrix(state)[:2, :2]
 
-    def pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
-        """Project N image gradients through dW/dstate, returning N×D."""
+    def jacobian(self, points: Tensor, state: Tensor) -> Tensor:
+        """dW/dstate, shape (N, 2, D), in the order of the state parameters."""
         raise NotImplementedError
+
+    def right_jacobian(
+        self, points: Tensor, state: Tensor, J_identity: Tensor | None = None
+    ) -> Tensor:
+        """Differentiate W_state(W_delta(x)) using the increment's pixel derivative at zero."""
+        if J_identity is None:
+            J_identity = self.jacobian(points, self.identity(points))
+        return self.spatial_jacobian(points, state) @ J_identity

@@ -1,24 +1,12 @@
-import torch
-
-from ..ops.sampling import sample_with_gradient
-from .base import BaseSM
+from .base import Solver, image_jacobian, solve
 
 
-class FALK(BaseSM):
+class FALK(Solver):
     """Forward additive Lucas–Kanade."""
 
-    def step(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-        warped: torch.Tensor,
-    ) -> torch.Tensor:
-        """Differentiate at the current pose and add the fitted parameter change."""
-        current, gradient = sample_with_gradient(frame, warped)
-        pixel_jacobian = self.warp.pixel_jacobian(points, state, gradient)
-        residual, jacobian = self.appearance.linearize(template, current, pixel_jacobian)
-
-        delta = self.solve(residual, jacobian)
-        return self.warp.additive_update(state, delta)
+    def step(self, points, state, template, current, gradient):
+        J_warp = self.warp.jacobian(points, state)
+        J_image = image_jacobian(gradient, J_warp)
+        residual, J_residual = self.appearance.linearize(template, current, J_image)
+        delta = solve(J_residual, -residual)
+        return state + delta

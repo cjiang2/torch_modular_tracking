@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from .base import BaseAM
+from .base import Appearance
 
 
-class SAD(BaseAM):
+class SAD(Appearance):
     r"""Sum of absolute differences.
 
     $$
@@ -12,15 +12,12 @@ class SAD(BaseAM):
     $$
     """
 
-    reweight = True
-
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
+    def cost(self, template: Tensor, current: Tensor) -> Tensor:
         return (current - template).abs().sum()
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
+    def linearize(self, template, current, J_image=None, *, template_units=False):
         error = current - template
-        # Iteratively reweighted least squares: w = rho'(e)/e, bounded at zero.
-        scale = error.abs().clamp_min(torch.finfo(error.dtype).eps).rsqrt()
-        if pixel_jacobian is not None:
-            pixel_jacobian = scale[:, None] * pixel_jacobian
-        return scale * error, pixel_jacobian
+        weight = error.abs().clamp_min(torch.finfo(error.dtype).eps).rsqrt()
+        residual = weight * error
+        J_residual = None if J_image is None else weight[:, None] * J_image
+        return residual, J_residual

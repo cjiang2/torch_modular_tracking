@@ -10,9 +10,4 @@ class CCRE(MI):
     $$
     """
 
-    def _information(self, joint):
-        survival = joint.flip(0).cumsum(0).flip(0)
-        independent = survival.sum(1, keepdim=True) * joint.sum(0)
-        log_ratio = (survival / independent).log()
-        # A current bin contributes to all thresholds at or below it.
-        return (survival * log_ratio).sum(), log_ratio.cumsum(0)
+    cumulative = True

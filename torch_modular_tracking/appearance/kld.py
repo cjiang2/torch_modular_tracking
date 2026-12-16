@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from ._histogram import HistogramAM
+from ._histogram import HistogramAppearance
 
 
-class KLD(HistogramAM):
+class KLD(HistogramAppearance):
     r"""Kullback–Leibler divergence between current and template intensity histograms.
 
     $$
@@ -12,25 +12,28 @@ class KLD(HistogramAM):
     $$
     """
 
-    def _histograms(self, template, current):
-        weights, slopes = self._assign(template, current)
+    @staticmethod
+    def _histograms(weights):
         reference, candidate = weights.mean(1)
         # Compute log(p/q) without losing small differences or evaluating log1p(-1).
         difference = candidate - reference
         sign = torch.where(difference >= 0, 1., -1.)
         log_ratio = sign * (sign * difference / torch.minimum(candidate, reference)).log1p()
-        return candidate, difference, log_ratio, slopes[1] / len(template)
+        return candidate, difference, log_ratio
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
-        candidate, difference, log_ratio, _ = self._histograms(template, current)
+    def cost(self, template: Tensor, current: Tensor) -> Tensor:
+        weights, _ = self._soft_bins(template, current)
+        candidate, difference, log_ratio = self._histograms(weights)
         # The differences sum to zero; cancel the linear term within each bin.
         return (candidate * log_ratio - difference).sum()
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
-        candidate, _, log_ratio, slopes = self._histograms(template, current)
+    def linearize(self, template, current, J_image=None, *, template_units=False):
+        weights, slopes = self._soft_bins(template, current, derivatives=J_image is not None)
+        candidate, _, log_ratio = self._histograms(weights)
         # Fisher scoring: Jᵀr gives the KL gradient, JᵀJ weights bins by 1/p.
         scale = candidate.sqrt()
         residual = scale * log_ratio
-        if pixel_jacobian is None:
+        if J_image is None:
             return residual, None
-        return residual, (slopes.T @ pixel_jacobian) / scale[:, None]
+        J_histogram = (slopes[1].T @ J_image) / len(current)
+        return residual, J_histogram / scale[:, None]

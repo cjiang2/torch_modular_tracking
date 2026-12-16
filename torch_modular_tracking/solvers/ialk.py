@@ -1,40 +1,27 @@
 import torch
 
-from ..ops.sampling import sample, sample_with_gradient
-from .base import BaseSM
+from .base import Solver, image_jacobian, solve
 
 
-class IALK(BaseSM):
+class IALK(Solver):
     """Inverse additive Lucas–Kanade."""
 
-    template_gradient: torch.Tensor
+    needs_template_gradient = True
+    needs_current_gradient = False
 
-    def prepare(self, frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
-        """Cache the (N, 2) template gradients so each step only samples intensities."""
-        template, gradient = sample_with_gradient(frame, points)
-        self.register_buffer("template_gradient", gradient, persistent=False)
-        return template
+    def _cache_derivatives(self, X, template, gradient_T):
+        self.register_buffer("template_gradient", gradient_T, persistent=False)
 
-    def step(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-        warped: torch.Tensor,
-    ) -> torch.Tensor:
-        """Estimate the current image gradient from the template and add the increment."""
-        current = sample(frame, warped)
+    def step(self, points, state, template, current, gradient):
+        # T(x) ≈ I(W(x)): solve ∇I (∂W/∂x) = ∇T for the row gradients.
+        spatial = self.warp.spatial_jacobian(points, state)
+        source = self.template_gradient
+        if spatial.ndim == 2:  # One matrix for the whole patch: solve all rows at once.
+            source = source.flatten(0, 1)
+        gradient = torch.linalg.solve(spatial, source, left=False).reshape_as(self.template_gradient)
 
-        # Near alignment T(x) ≈ I(W(x)). For column gradients the chain rule
-        # gives (dW/dx)ᵀ ∇I ≈ ∇T, which we solve at each sample.
-        spatial_jacobian = self.warp.spatial_jacobian(points, state)
-        gradient = torch.linalg.solve(spatial_jacobian.mT, self.template_gradient[..., None])
-        pixel_jacobian = self.warp.pixel_jacobian(points, state, gradient.squeeze(-1))
-
-        # The estimated gradient still uses the template's intensity scale.
-        residual, jacobian = self.appearance.linearize(
-            template, current, pixel_jacobian, template_gradient=True
-        )
-        delta = self.solve(residual, jacobian)
-        return self.warp.additive_update(state, delta)
+        J_warp = self.warp.jacobian(points, state)
+        J_image = image_jacobian(gradient, J_warp)
+        residual, J_residual = self.appearance.linearize(template, current, J_image, template_units=True)
+        delta = solve(J_residual, -residual)
+        return state + delta

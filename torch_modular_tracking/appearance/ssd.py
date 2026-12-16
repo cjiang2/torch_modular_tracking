@@ -1,9 +1,7 @@
-from torch import Tensor
-
-from .base import BaseAM
+from .base import Appearance
 
 
-class SSD(BaseAM):
+class SSD(Appearance):
     r"""Half the sum of squared differences over $N$ aligned samples.
 
     For template $T$ and current patch $C$:
@@ -13,8 +11,8 @@ class SSD(BaseAM):
     $$
     """
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
-        return 0.5 * (current - template).square().sum()
+    def template_jacobian(self, template, J_image_T):
+        return J_image_T
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
-        return current - template, pixel_jacobian
+    def linearize(self, template, current, J_image=None, *, template_units=False):
+        return current - template, J_image

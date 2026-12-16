@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from .base import BaseSSM
+from .base import Warp
 
 
-class Translation(BaseSSM):
+class Translation(Warp):
     r"""Translation by $p = (t_x, t_y)$ pixels relative to the first frame.
 
     $$
@@ -16,26 +16,20 @@ class Translation(BaseSSM):
     $$
     """
 
-    size = 2
+    dof = 2
 
-    def state_to_matrix(self, state: Tensor) -> Tensor:
-        matrix = torch.eye(3, device=state.device, dtype=state.dtype)
-        matrix[:2, 2] = state
-        return matrix
-
-    def matrix_to_state(self, matrix: Tensor) -> Tensor:
+    def from_matrix(self, matrix: Tensor) -> Tensor:
         return matrix[:2, 2]
 
     def forward(self, points: Tensor, state: Tensor) -> Tensor:
         return points + state
 
-    def pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
-        # dW/d(tx, ty) is the identity at every reference point.
-        return gradient
+    def jacobian(self, points: Tensor, state: Tensor) -> Tensor:
+        identity = torch.eye(2, device=points.device, dtype=points.dtype)
+        return identity.expand(len(points), 2, 2)
 
-    def compositional_update(self, state: Tensor, delta: Tensor) -> Tensor:
-        """Composing two translations just adds their displacement vectors."""
-        return self.additive_update(state, delta)
+    def compose(self, state: Tensor, delta: Tensor) -> Tensor:
+        return state + delta
 
     def inverse(self, state: Tensor) -> Tensor:
         return -state

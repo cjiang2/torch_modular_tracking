@@ -2,10 +2,10 @@ from math import isfinite
 
 from torch import Tensor
 
-from .base import BaseAM
+from .base import Appearance
 
 
-class Charbonnier(BaseAM):
+class Charbonnier(Appearance):
     r"""Smooth absolute error with transition width $\epsilon$ in intensity units.
 
     $$
@@ -13,22 +13,20 @@ class Charbonnier(BaseAM):
     $$
     """
 
-    reweight = True
-
     def __init__(self, epsilon: float = 1e-3):
         super().__init__()
         if not isfinite(epsilon) or epsilon <= 0:
             raise ValueError("epsilon must be positive and finite")
         self.epsilon = epsilon
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
+    def cost(self, template: Tensor, current: Tensor) -> Tensor:
         squared = (current - template).square()
         # Rationalize the difference to retain small errors near a match.
         return (squared / ((squared + self.epsilon**2).sqrt() + self.epsilon)).sum()
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
+    def linearize(self, template, current, J_image=None, *, template_units=False):
         error = current - template
-        scale = (error.square() + self.epsilon**2).pow(-0.25)
-        if pixel_jacobian is not None:
-            pixel_jacobian = scale[:, None] * pixel_jacobian
-        return scale * error, pixel_jacobian
+        weight = (error.square() + self.epsilon**2).pow(-0.25)
+        residual = weight * error
+        J_residual = None if J_image is None else weight[:, None] * J_image
+        return residual, J_residual

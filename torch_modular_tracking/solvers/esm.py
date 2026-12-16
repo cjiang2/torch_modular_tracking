@@ -1,14 +1,11 @@
-import torch
-
-from ..ops.sampling import sample_with_gradient
 from ..warps import Homography
-from .base import BaseSM
+from .base import Solver, image_jacobian, solve
 
 
-class ESM(BaseSM):
+class ESM(Solver):
     """Mean-Jacobian ESM, optionally using Benhimane & Malis's SL(3) step."""
 
-    template_jacobian: torch.Tensor
+    needs_template_gradient = True
 
     def __init__(self, appearance, warp, *, exponential: bool = False, **kwargs):
         super().__init__(appearance, warp, **kwargs)
@@ -18,32 +15,25 @@ class ESM(BaseSM):
             raise ValueError("exponential ESM requires a homography")
         self.exponential = exponential
 
-    def prepare(self, frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
-        """Cache the template derivative, the fixed half of the ESM average."""
-        template, jacobian = self.template_linearization(frame, points)
-        self.register_buffer("template_jacobian", jacobian, persistent=False)
-        return template
+    def _cache_derivatives(self, X, template, gradient_T):
+        J_identity, J_image_T, J_residual_T = self._template_jacobians(X, template, gradient_T)
+        self.register_buffer("J_identity", J_identity, persistent=False)
+        self.register_buffer("J_residual_T", J_residual_T, persistent=False)
+        self.register_buffer("J_image_T", J_image_T if J_residual_T is None else None, persistent=False)
 
-    def step(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-        warped: torch.Tensor,
-    ) -> torch.Tensor:
-        """Fit a local warp using derivatives from both the current image and template."""
-        current, gradient = sample_with_gradient(frame, warped)
-        derivative = getattr(self.warp, "compositional_pixel_jacobian", self.compositional_pixels)
-        pixel_jacobian = derivative(points, state, gradient)
-        # Subtract the signed template derivative so both describe the same motion.
-        if self.appearance.reweight:
-            mean_pixels = 0.5 * (pixel_jacobian - self.template_jacobian)
-            residual, mean_jacobian = self.appearance.linearize(template, current, mean_pixels)
+    def step(self, points, state, template, current, gradient):
+        J_warp = self.warp.right_jacobian(points, state, self.J_identity)
+        J_image = image_jacobian(gradient, J_warp)
+
+        if self.J_residual_T is not None:
+            residual, J_residual = self.appearance.linearize(template, current, J_image)
+            J_esm = 0.5 * (self.J_residual_T + J_residual)
         else:
-            residual, current_jacobian = self.appearance.linearize(template, current, pixel_jacobian)
-            mean_jacobian = 0.5 * (current_jacobian - self.template_jacobian)
-        delta = self.solve(residual, mean_jacobian)
+            # Pair-dependent weights must apply to both image derivatives equally.
+            J_mean = 0.5 * (self.J_image_T + J_image)
+            residual, J_esm = self.appearance.linearize(template, current, J_mean)
+
+        delta = solve(J_esm, -residual)
         if self.exponential:
-            return self.warp.exponential_update(state, delta)
-        return self.warp.compositional_update(state, delta)
+            return self.warp.compose_exp(state, delta)
+        return self.warp.compose(state, delta)

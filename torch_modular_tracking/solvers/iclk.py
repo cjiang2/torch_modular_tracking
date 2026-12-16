@@ -1,44 +1,31 @@
 import torch
 
-from ..ops.sampling import sample
-from .base import BaseSM
+from .base import Solver, balanced_qr, solve
 
 
-class ICLK(BaseSM):
+class ICLK(Solver):
     """Inverse compositional Lucas–Kanade."""
 
-    template_pinv: torch.Tensor
+    needs_template_gradient = True
+    needs_current_gradient = False
 
-    def prepare(self, frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
-        """Cache the pseudoinverse when the template Jacobian is fixed."""
-        template, jacobian = self.template_linearization(frame, points)
-        if self.appearance.reweight:
-            self.register_buffer("template_jacobian", jacobian, persistent=False)
-            return template
+    def _cache_derivatives(self, X, template, gradient_T):
+        _, J_image_T, J_residual_T = self._template_jacobians(X, template, gradient_T)
+        gain = None
+        if J_residual_T is not None:
+            # J = QR → J⁺ = R⁻¹Qᵀ. Only a matrix-vector product remains per step.
+            Q, R = balanced_qr(J_residual_T)
+            gain = torch.linalg.solve_triangular(R, Q.T, upper=True)
+            J_image_T = None
+        self.register_buffer("gain", gain, persistent=False)
+        self.register_buffer("J_image_T", J_image_T, persistent=False)
 
-        q, r = self.factor(jacobian)
-        # With J = QR, solve R J⁺ = Qᵀ once. Each step then needs only J⁺ times a vector.
-        pinv = torch.linalg.solve_triangular(r, q.T, upper=True)
-        self.register_buffer("template_pinv", pinv, persistent=False)
-        return template
-
-    def step(
-        self,
-        frame: torch.Tensor,
-        points: torch.Tensor,
-        template: torch.Tensor,
-        state: torch.Tensor,
-        warped: torch.Tensor,
-    ) -> torch.Tensor:
-        """Fit motion on the template side."""
-        current = sample(frame, warped)
-        if self.appearance.reweight:
-            residual, jacobian = self.appearance.linearize(template, current, self.template_jacobian)
-            delta = self.solve(residual, jacobian)
-        else:
+    def step(self, points, state, template, current, gradient):
+        # The template moves: minimize ‖r − J_residual delta‖².
+        if self.gain is not None:
             residual, _ = self.appearance.linearize(template, current)
-            delta = -(self.template_pinv @ residual)
-
-        # The increment moved the template, so the current warp needs its inverse.
-        inverse_delta = self.warp.inverse(delta)
-        return self.warp.compositional_update(state, inverse_delta)
+            delta = self.gain @ residual
+        else:
+            residual, J_residual = self.appearance.linearize(template, current, self.J_image_T)
+            delta = solve(J_residual, residual)
+        return self.warp.compose(state, self.warp.inverse(delta))

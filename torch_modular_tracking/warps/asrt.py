@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from .base import BaseSSM
+from .base import Warp, rows
 
 
-class ASRT(BaseSSM):
+class ASRT(Warp):
     r"""MTF's anisotropic scaling, rotation and translation, $p=(t_x,t_y,a,b,c)$.
 
     $$
@@ -19,28 +19,33 @@ class ASRT(BaseSSM):
     extract the lower-left coefficient as in MTF's ASRT::getStateFromWarp.
     """
 
-    size = 5
+    dof = 5
 
-    def state_to_matrix(self, state: Tensor) -> Tensor:
-        tx, ty, a, b, c = state
-        matrix = torch.eye(3, device=state.device, dtype=state.dtype)
-        matrix[0] = torch.stack((1 + a, -b, tx))
-        matrix[1] = torch.stack((b, 1 + c, ty))
+    def to_matrix(self, state: Tensor) -> Tensor:
+        matrix = super().to_matrix(state)
+        a, b, c = state[2:]
+        matrix[:2, :2] += torch.stack((a, -b, b, c)).reshape(2, 2)
         return matrix
 
-    def matrix_to_state(self, matrix: Tensor) -> Tensor:
+    def from_matrix(self, matrix: Tensor) -> Tensor:
         return torch.stack((matrix[0, 2], matrix[1, 2], matrix[0, 0] - 1,
                             matrix[1, 0], matrix[1, 1] - 1))
 
-    def pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
+    def jacobian(self, points: Tensor, state: Tensor) -> Tensor:
         x, y = points.T
-        gx, gy = gradient.T
-        return torch.stack((gx, gy, gx * x, gy * x - gx * y, gy * y), 1)
+        one, zero = torch.ones_like(x), torch.zeros_like(x)
+        return rows((one, zero, x, -y, zero), (zero, one, zero, x, y))
 
-    def compositional_pixel_jacobian(self, points: Tensor, state: Tensor, gradient: Tensor) -> Tensor:
-        # Differentiate the projected product, not the unrestricted affine
-        # product: b' = b + b * delta_a + (1 + c) * delta_b.
-        sx, b, sy = 1 + state[2], state[3], 1 + state[4]
-        gx, gy, ja, jb, jc = self.pixel_jacobian(points, state, gradient).T
-        return torch.stack((sx * gx + b * gy, sy * gy - b * gx, sx * ja + b * jb,
-                            sy * jb - b * (ja + jc), sy * jc), 1)
+    def right_jacobian(
+        self, points: Tensor, state: Tensor, J_identity: Tensor | None = None
+    ) -> Tensor:
+        if J_identity is None:
+            J_identity = self.jacobian(points, state)
+        # After projection, the translation and (a, b) both transform by A.
+        # The remaining coefficient changes by -b δb + (1+c) δc.
+        A = self.spatial_jacobian(points, state)
+        J_compose = state.new_zeros(5, 5)
+        J_compose[:2, :2] = A
+        J_compose[2:4, 2:4] = A
+        J_compose[4, 3:] = A[:, 1]
+        return J_identity @ J_compose

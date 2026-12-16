@@ -1,10 +1,10 @@
 import torch
 from torch import Tensor
 
-from ._histogram import HistogramAM
+from ._histogram import HistogramAppearance
 
 
-class MI(HistogramAM):
+class MI(HistogramAppearance):
     r"""Negative mutual information in nats, with rows indexed by current intensity.
 
     $$
@@ -12,31 +12,34 @@ class MI(HistogramAM):
     $$
     """
 
-    def _information(self, joint):
-        independent = joint.sum(1, keepdim=True) * joint.sum(0)
-        log_ratio = (joint / independent).log()
-        return (joint * log_ratio).sum(), log_ratio
+    cumulative = False
 
-    def _joint(self, reference, candidate):
-        total = len(reference)
-        joint = candidate.T @ reference / total
-        score, log_ratio = self._information(joint)
-        return score, log_ratio / total
+    def _statistics(self, reference, candidate):
+        joint = candidate.T @ reference / len(reference)
+        marginal_T = joint.sum(0)
+        if self.cumulative:
+            # CCRE uses P(C ≥ i, T = j) instead of P(C = i, T = j).
+            joint = joint.flip(0).cumsum(0).flip(0)
+        independent = joint.sum(1, keepdim=True) * marginal_T
+        return joint, (joint / independent).log()
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
-        weights, _ = self._assign(template, current)
-        score, _ = self._joint(*weights)
-        return -score
+    def cost(self, template: Tensor, current: Tensor) -> Tensor:
+        bins, _ = self._soft_bins(template, current)
+        joint, log_ratio = self._statistics(*bins)
+        return -(joint * log_ratio).sum()
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
-        (reference, candidate), (dt, dc) = self._assign(template, current)
-        _, log_ratio = self._joint(reference, candidate)
-        # Each kernel has constant mass. Only the log ratio contributes to
-        # the intensity derivative of negative information.
-        gradient = -(dc * (reference @ log_ratio.T)).sum(1)
+    def linearize(self, template, current, J_image=None, *, template_units=False):
+        (reference, candidate), (dt, dc) = self._soft_bins(template, current, derivatives=True)
+        _, log_ratio = self._statistics(reference, candidate)
+        if self.cumulative:
+            # A current bin contributes to all thresholds at or below it.
+            log_ratio = log_ratio.cumsum(0)
+        # The kernels have constant mass; only the log-ratio weights contribute.
+        weights = log_ratio / len(reference)
+        gradient = -(dc * (reference @ weights.T)).sum(1)
         # Estimate positive curvature from the mixed intensity derivative
         # with the density held fixed. Keep Jᵀr equal to the score gradient.
-        curvature = (dc * (dt @ log_ratio.T)).sum(1).abs().mean()
+        curvature = (dc * (dt @ weights.T)).sum(1).abs().mean()
         scale = curvature.sqrt()
         residual = gradient / scale.clamp_min(torch.finfo(current.dtype).tiny)
-        return residual, None if pixel_jacobian is None else scale * pixel_jacobian
+        return residual, None if J_image is None else scale * J_image

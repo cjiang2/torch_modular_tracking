@@ -1,4 +1,4 @@
-from .base import BaseAM
+from .base import Appearance
 from .ccre import CCRE
 from .charbonnier import Charbonnier
 from .geman_mcclure import GemanMcClure
@@ -15,6 +15,6 @@ from .ssim import SSIM
 from .zncc import ZNCC
 
 __all__ = [
-    "BaseAM", "SSD", "NCC", "PerChannelNCC", "ZNCC", "SPSS", "SSIM", "SCV",
+    "Appearance", "SSD", "NCC", "PerChannelNCC", "ZNCC", "SPSS", "SSIM", "SCV",
     "RSCV", "SAD", "Charbonnier", "GemanMcClure", "KLD", "MI", "CCRE",
 ]

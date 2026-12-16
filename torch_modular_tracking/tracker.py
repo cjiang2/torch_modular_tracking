@@ -6,7 +6,7 @@ from .appearance import (
     Charbonnier, GemanMcClure, PerChannelNCC,
 )
 from .errors import TrackingError
-from .ops.sampling import in_frame, reference_grid
+from .ops.sampling import in_frame, masked_grid, region_vertices
 from .solvers import ESM, FALK, FCLK, IALK, ICLK
 from .warps import ASRT, AST, IST, Affine, Homography, Isometry, Similitude, Translation
 
@@ -55,11 +55,13 @@ def _build(kind, spec, choices, *dependencies):
 class Tracker(nn.Module):
     """Track a fixed grayscale or RGB template. Coordinates are rows of (x, y) pixels.
 
-    Pass one (1, H, W) or (3, H, W) frame at a time, preprocessed consistently.
+    Pass one (1, H, W) grayscale or (3, H, W) RGB tensor per frame.
+    Use the same channels and preprocessing throughout the sequence.
     Coordinates refer to the processed image. Intensities are cast without rescaling.
+    Select the tracker dtype before initialization. Device-only moves are safe afterward.
 
     Pass component names or dictionaries such as {"name": "falk", "max_iters": 10}.
-    Resolution is (columns, rows). The module's device and dtype control sampling.
+    Resolution is (columns, rows) before masking the grid to the polygon.
     """
 
     def __init__(self, appearance="ssd", solver="falk", warp="translation", *, resolution=(50, 50)):
@@ -78,9 +80,8 @@ class Tracker(nn.Module):
         # Runtime target data moves with .to(), independently of learned weights.
         self.register_buffer("state", torch.empty(0), persistent=False)
         self.register_buffer("vertices", None, persistent=False)
-        self.register_buffer("points", None, persistent=False)
+        self.register_buffer("_reference_pixels", None, persistent=False)
         self.register_buffer("template", None, persistent=False)
-        self.frame_shape = None
 
     @property
     def appearance(self):
@@ -91,63 +92,74 @@ class Tracker(nn.Module):
         return self.solver.warp
 
     @property
+    def points(self) -> Tensor | None:
+        """Reference pixels in the same precision as the public warp state."""
+        if self._reference_pixels is None:
+            return None
+        return self._reference_pixels.to(dtype=self.state.dtype)
+
+    @property
     def region(self) -> Tensor:
         if self.vertices is None:
             raise RuntimeError("call initialize(frame, region) first")
         return self.warp(self.vertices, self.state)
 
-    def _frame(self, frame) -> Tensor:
-        image = torch.as_tensor(frame, device=self.state.device, dtype=self.state.dtype)
-        if image.ndim != 3 or image.shape[0] not in (1, 3):
-            raise ValueError("expected a grayscale (1, H, W) or RGB (3, H, W) frame")
-        if min(image.shape[1:]) < 2:
-            raise ValueError("frame height and width must both be at least 2")
-        if not torch.isfinite(image).all():
+    def _frame(self, frame: Tensor) -> Tensor:
+        """Convert directly to the precision used for sampling and solving."""
+        compute_dtype = torch.float64 if isinstance(self.warp, Homography) else self.state.dtype
+        frame = frame.to(device=self.state.device, dtype=compute_dtype)
+        if not torch.isfinite(frame).all():
             raise ValueError("frame contains nonfinite intensities")
-        return image
+        return frame
 
-    def initialize(self, frame, region) -> Tensor:
+    def initialize(self, frame: Tensor, region) -> Tensor:
         """Set the reference from two opposite corners or V ordered convex vertices.
 
-        An RGB reference requires RGB frames. A grayscale reference accepts
-        either format and converts incoming RGB frames to grayscale.
         Sampling respects the caller's gradient mode. Use torch.inference_mode()
         around initialization and the update loop for inference-only sequences.
         """
-        image = self._frame(frame)
-        vertices, points = reference_grid(image, region, self.resolution)
-        if len(points) < self.warp.size:
+        frame = self._frame(frame)
+        # Build the same pixel grid for every warp, then promote it once for fitting.
+        vertices = region_vertices(frame, region, dtype=self.state.dtype)
+        points = masked_grid(vertices, self.resolution).to(dtype=frame.dtype)
+        if len(points) < self.warp.dof:
             raise ValueError("too few samples for this motion model; increase resolution")
+
+        # Template derivatives need the new channel count before the target is accepted.
+        previous_channels = None
         if isinstance(self.appearance, PerChannelNCC):
-            self.appearance.channels = image.shape[0]
-        template = self.solver.prepare(image, points)
-        self.state = self.warp.identity(points)
-        self.vertices, self.points, self.template = vertices, points, template
-        self.frame_shape = image.shape
+            previous_channels = self.appearance.channels
+            self.appearance.channels = frame.shape[0]
+        try:
+            template = self.solver.prepare_template(frame, points)
+        except Exception:
+            if previous_channels is not None:
+                self.appearance.channels = previous_channels
+            raise
+
+        self.state = self.warp.identity(vertices)
+        self.vertices, self._reference_pixels, self.template = vertices, points, template
         return self.region
 
-    def forward(self, frame, state: Tensor) -> tuple[Tensor, Tensor]:
-        """Return (new state, warped vertices) without changing the stored pose."""
+    def forward(self, frame: Tensor, state: Tensor) -> tuple[Tensor, Tensor]:
+        """Return the refined pose and vertices without changing the stored pose."""
         if self.template is None:
             raise RuntimeError("call initialize(frame, region) first")
-        image = self._frame(frame)
-        if image.shape[1:] != self.frame_shape[1:]:
-            raise ValueError(f"frame shape changed; expected spatial size {tuple(self.frame_shape[1:])}")
-        if image.shape[0] != self.frame_shape[0]:
-            if image.shape[0] == 1:
-                raise ValueError("an RGB template requires an RGB frame")
-            red, green, blue = image.split(1)
-            image = 0.299 * red + 0.587 * green + 0.114 * blue
         if state.shape != self.state.shape:
             raise ValueError(f"expected state of shape {tuple(self.state.shape)}")
-        new_state = self.solver(image, self.points, self.template, state.to(self.state))
-        vertices = self.warp(self.vertices, new_state)
-        if not in_frame(vertices, image):
+        frame = self._frame(frame)
+        if self.template.dtype != frame.dtype:
+            raise RuntimeError("template precision changed; call initialize(frame, region) again")
+        seed = state.to(device=frame.device, dtype=frame.dtype)
+        pose = self.solver(frame, self._reference_pixels, self.template, seed)
+        refined = pose.to(dtype=self.state.dtype)
+        vertices = self.warp(self.vertices, refined)
+        if not in_frame(vertices, frame):
             raise TrackingError("tracked region left the image")
-        return new_state, vertices
+        return refined, vertices
 
     @torch.inference_mode()
-    def update(self, frame) -> Tensor:
+    def update(self, frame: Tensor) -> Tensor:
         """Track from the last accepted pose. A failed frame leaves it intact."""
-        self.state, vertices = self.forward(frame, self.state)
+        self.state, vertices = self(frame, self.state)
         return vertices

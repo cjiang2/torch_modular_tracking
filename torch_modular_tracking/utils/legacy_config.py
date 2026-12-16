@@ -21,6 +21,10 @@ _ALIASES = {
 }
 _INTEGERS = {"max_iters", "mtf_res", "resx", "resy"}
 _UNSUPPORTED = {"mtf_ilm", "leven_marq", "sec_ord_hess", "enable_learning", "res_from_size"}
+_NORMALIZED = {
+    "homography": "hom_normalized_init", "affine": "aff_normalized_init",
+    "similitude": "sim_normalized_init", "asrt": "asrt_normalized_init",
+}
 
 
 def _read(path: Path) -> dict:
@@ -81,6 +85,12 @@ def load_mtf_cfg(path: str | Path) -> dict:
     # C++ epsilon measures squared corner motion; grad_eps can vanish in float32.
     skipped = {"epsilon", "grad_eps"}.intersection(values)
     skipped.update(key for key in _UNSUPPORTED if values.get(key, "0") != "0")
+    flag = _NORMALIZED.get(cfg.get("warp", {}).get("name"))
+    if flag in values:
+        if values[flag] not in ("0", "1"):
+            raise ValueError(f"expected 0 or 1 for {flag}")
+        if values[flag] == "1":
+            skipped.add(flag)
     if skipped:
         warnings.warn(f"{path}: skipped incompatible MTF options: {', '.join(sorted(skipped))}",
                       stacklevel=2)

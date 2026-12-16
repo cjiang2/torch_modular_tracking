@@ -2,10 +2,10 @@ from math import isfinite
 
 from torch import Tensor
 
-from .base import BaseAM
+from .base import Appearance
 
 
-class SPSS(BaseAM):
+class SPSS(Appearance):
     r"""Sum of pixelwise structural dissimilarities, with intensity range $L$.
 
     $$
@@ -19,15 +19,16 @@ class SPSS(BaseAM):
             raise ValueError("data_range and k must be positive and finite")
         self.stabilizer = (k * data_range) ** 2
 
-    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
-        denominator = template.square() + current.square() + self.stabilizer
-        return ((current - template).square() / denominator).sum()
+    def template_jacobian(self, template: Tensor, J_image_T: Tensor) -> Tensor:
+        # At a match the error multiplying the derivative of the scale is zero.
+        scale = (template.square() + self.stabilizer / 2).rsqrt()
+        return scale[:, None] * J_image_T
 
-    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
+    def linearize(self, template, current, J_image=None, *, template_units=False):
         error = current - template
         denominator = template.square() + current.square() + self.stabilizer
         scale = (2 / denominator).sqrt()
-        if pixel_jacobian is not None:
-            slope = scale * (1 - error * current / denominator)
-            pixel_jacobian = slope[:, None] * pixel_jacobian
-        return scale * error, pixel_jacobian
+        if J_image is None:
+            return scale * error, None
+        slope = scale * (1 - error * current / denominator)
+        return scale * error, slope[:, None] * J_image
