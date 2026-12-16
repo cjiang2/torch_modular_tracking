@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 
 def in_frame(points: Tensor, frame: Tensor) -> bool:
-    height, width = frame.shape[:2]
+    height, width = frame.shape[-2:]
     limit = points.new_tensor([width - 1, height - 1])
     return bool(((points >= 0) & (points <= limit)).all())
 
@@ -63,21 +63,20 @@ def reference_grid(frame: Tensor, region, resolution: tuple[int, int]):
 
 
 def sample(frame: Tensor, points: Tensor, *, keep_channels: bool = False) -> Tensor:
-    """Sample (..., N, 2) points, interleaving channels into (..., N*C).
+    """Sample a (C, H, W) frame at (..., N, 2) points, returning (..., N*C).
 
     Use keep_channels=True for (..., N, C), with C=1 for grayscale.
     """
-    height, width = frame.shape[:2]
-    image = frame[None] if frame.ndim == 2 else frame.movedim(-1, 0)
+    channels, height, width = frame.shape
     grid = (2 * points + 1) / points.new_tensor([width, height]) - 1
     values = F.grid_sample(
-        image[None],
+        frame[None],
         grid.reshape(1, 1, -1, 2),
         mode="bilinear",
         padding_mode="border",
         align_corners=False,
     )
-    values = values[0, :, 0].T.reshape(*points.shape[:-1], image.shape[0])
+    values = values[0, :, 0].T.reshape(*points.shape[:-1], channels)
     if keep_channels:
         return values
     if points.ndim == 1:

@@ -37,6 +37,9 @@ def _build(kind, spec, choices, *dependencies):
 class Tracker(nn.Module):
     """Track a fixed grayscale or RGB template. Coordinates are rows of (x, y) pixels.
 
+    Pass one (1, H, W) or (3, H, W) frame at a time, preprocessed consistently.
+    Coordinates refer to the processed image. Intensities are cast without rescaling.
+
     Pass component names or dictionaries such as {"name": "falk", "max_iters": 10}.
     Resolution is (columns, rows). The module's device and dtype control sampling.
     """
@@ -77,9 +80,10 @@ class Tracker(nn.Module):
 
     def _frame(self, frame) -> Tensor:
         image = torch.as_tensor(frame, device=self.state.device, dtype=self.state.dtype)
-        rgb = image.ndim == 3 and image.shape[-1] == 3
-        if (image.ndim != 2 and not rgb) or min(image.shape[:2]) < 2:
-            raise ValueError("expected a grayscale (H, W) or RGB (H, W, 3) frame")
+        if image.ndim != 3 or image.shape[0] not in (1, 3):
+            raise ValueError("expected a grayscale (1, H, W) or RGB (3, H, W) frame")
+        if min(image.shape[1:]) < 2:
+            raise ValueError("frame height and width must both be at least 2")
         if not torch.isfinite(image).all():
             raise ValueError("frame contains nonfinite intensities")
         return image
@@ -107,12 +111,12 @@ class Tracker(nn.Module):
         if self.template is None:
             raise RuntimeError("call initialize(frame, region) first")
         image = self._frame(frame)
-        if image.shape[:2] != self.frame_shape[:2]:
-            raise ValueError(f"frame shape changed; expected spatial size {tuple(self.frame_shape[:2])}")
-        if image.ndim != len(self.frame_shape):
-            if image.ndim == 2:
-                raise ValueError("an RGB template requires an RGB frame of shape (H, W, 3)")
-            red, green, blue = image.unbind(-1)
+        if image.shape[1:] != self.frame_shape[1:]:
+            raise ValueError(f"frame shape changed; expected spatial size {tuple(self.frame_shape[1:])}")
+        if image.shape[0] != self.frame_shape[0]:
+            if image.shape[0] == 1:
+                raise ValueError("an RGB template requires an RGB frame")
+            red, green, blue = image.split(1)
             image = 0.299 * red + 0.587 * green + 0.114 * blue
         if state.shape != self.state.shape:
             raise ValueError(f"expected state of shape {tuple(self.state.shape)}")

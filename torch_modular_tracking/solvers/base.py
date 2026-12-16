@@ -43,7 +43,8 @@ class BaseSM(torch.nn.Module):
     @staticmethod
     def _repeat_points_per_channel(frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
         """Repeat each (x, y) once per channel in the sampler's R1, G1, B1, R2, ... order."""
-        return points if frame.ndim == 2 else points.repeat_interleave(frame.shape[-1], dim=0)
+        channels = frame.shape[0]
+        return points if channels == 1 else points.repeat_interleave(channels, dim=0)
 
     def template_linearization(
         self, frame: torch.Tensor, points: torch.Tensor
