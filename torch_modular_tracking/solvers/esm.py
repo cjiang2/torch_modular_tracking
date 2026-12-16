@@ -1,13 +1,22 @@
 import torch
 
 from ..ops.sampling import sample_with_gradient
+from ..warps import Homography
 from .base import BaseSM
 
 
 class ESM(BaseSM):
-    """Efficient second-order minimization (ESM)."""
+    """Mean-Jacobian ESM, optionally using Benhimane & Malis's SL(3) step."""
 
     template_jacobian: torch.Tensor
+
+    def __init__(self, appearance, warp, *, exponential: bool = False, **kwargs):
+        super().__init__(appearance, warp, **kwargs)
+        if not isinstance(exponential, bool):
+            raise ValueError("exponential must be a boolean")
+        if exponential and not isinstance(warp, Homography):
+            raise ValueError("exponential ESM requires a homography")
+        self.exponential = exponential
 
     def prepare(self, frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
         """Cache the template derivative, the fixed half of the ESM average."""
@@ -35,4 +44,6 @@ class ESM(BaseSM):
             residual, current_jacobian = self.appearance.linearize(template, current, pixel_jacobian)
             mean_jacobian = 0.5 * (current_jacobian - self.template_jacobian)
         delta = self.solve(residual, mean_jacobian)
+        if self.exponential:
+            return self.warp.exponential_update(state, delta)
         return self.warp.compositional_update(state, delta)

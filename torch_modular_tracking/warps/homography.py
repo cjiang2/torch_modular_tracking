@@ -34,6 +34,16 @@ class Homography(BaseSSM):
         identity = torch.eye(3, device=matrix.device, dtype=matrix.dtype)
         return (matrix / matrix[2, 2] - identity).flatten()[:8]
 
+    def exponential_update(self, state: Tensor, delta: Tensor) -> Tensor:
+        """Right-compose exp(A) while keeping the stored pose in pixel coordinates."""
+        # The eight Jacobian columns are the entries of A except A[2,2].
+        # Removing trace(A)/3 times I changes only projective scale, so at
+        # identity this has exactly the same pixel derivatives as I + A.
+        tangent = torch.cat((delta, delta.new_zeros(1))).reshape(3, 3)
+        identity = torch.eye(3, device=delta.device, dtype=delta.dtype)
+        generator = tangent - (tangent.trace() / 3) * identity
+        return self.matrix_to_state(self.state_to_matrix(state) @ torch.linalg.matrix_exp(generator))
+
     @staticmethod
     def _project(points: Tensor, matrix: Tensor) -> tuple[Tensor, Tensor]:
         z = points @ matrix[2, :2] + 1
