@@ -1,12 +1,24 @@
+import torch
+
 from ..ops.sampling import sample_with_gradient
 from .base import BaseSM
 
 
 class FCLK(BaseSM):
-    """Forward compositional LK: solve for a local increment at identity."""
+    """Forward compositional Lucas–Kanade."""
 
-    def step(self, frame, points, template, state, warped):
+    def step(
+        self,
+        frame: torch.Tensor,
+        points: torch.Tensor,
+        template: torch.Tensor,
+        state: torch.Tensor,
+        warped: torch.Tensor,
+    ) -> torch.Tensor:
+        """Fit a local warp using the current image and compose it on the right."""
         current, gradient = sample_with_gradient(frame, warped)
-        pixels = self.compositional_pixels(points, state, gradient)
-        residual, jacobian = self.appearance.linearize(template, current, pixels)
-        return self.warp.compose(state, self.solve(residual, jacobian))
+        pixel_jacobian = self.compositional_pixels(points, state, gradient)
+        residual, jacobian = self.appearance.linearize(template, current, pixel_jacobian)
+
+        delta = self.solve(residual, jacobian)
+        return self.warp.compose(state, delta)
