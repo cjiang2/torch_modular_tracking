@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 
 def in_frame(points: Tensor, frame: Tensor) -> bool:
-    height, width = frame.shape
+    height, width = frame.shape[:2]
     limit = points.new_tensor([width - 1, height - 1])
     return bool(((points >= 0) & (points <= limit)).all())
 
@@ -62,27 +62,36 @@ def reference_grid(frame: Tensor, region, resolution: tuple[int, int]):
     return vertices, points
 
 
-def sample(frame: Tensor, points: Tensor) -> Tensor:
-    """Sample a grayscale (H, W) frame at (..., 2) pixel locations."""
-    height, width = frame.shape
+def sample(frame: Tensor, points: Tensor, *, keep_channels: bool = False) -> Tensor:
+    """Sample (..., N, 2) points, interleaving channels into (..., N*C).
+
+    Use keep_channels=True for (..., N, C), with C=1 for grayscale.
+    """
+    height, width = frame.shape[:2]
+    image = frame[None] if frame.ndim == 2 else frame.movedim(-1, 0)
     grid = (2 * points + 1) / points.new_tensor([width, height]) - 1
     values = F.grid_sample(
-        frame[None, None],
+        image[None],
         grid.reshape(1, 1, -1, 2),
         mode="bilinear",
         padding_mode="border",
         align_corners=False,
     )
-    return values.reshape(points.shape[:-1])
+    values = values[0, :, 0].T.reshape(*points.shape[:-1], image.shape[0])
+    if keep_channels:
+        return values
+    if points.ndim == 1:
+        return values.squeeze(-1)
+    return values.flatten(-2)
 
 
 def sample_with_gradient(frame: Tensor, points: Tensor) -> tuple[Tensor, Tensor]:
-    """Sample intensities and ±1 pixel central differences in one grid_sample call."""
+    """Return (N*C,) intensities and (N*C, 2) central differences at ±1 pixel."""
     offsets = points.new_tensor([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]])
-    center, right, left, down, up = sample(frame, points + offsets[:, None])
-    gradient = 0.5 * torch.stack((right - left, down - up), dim=1)
+    center, right, left, down, up = sample(frame, points + offsets[:, None], keep_channels=True)
+    gradient = 0.5 * torch.stack((right - left, down - up), dim=-1)
     # Interpolation roundoff on a flat axis would look like a real direction
     # of motion once the least-squares columns are scaled to unit length.
-    noise = 2 * torch.finfo(center.dtype).eps * center.abs().max()
+    noise = 2 * torch.finfo(center.dtype).eps * center.abs().amax(0)[:, None]
     gradient = torch.where(gradient.abs().amax(0) <= noise, 0.0, gradient)
-    return center, gradient
+    return center.flatten(), gradient.flatten(0, 1)

@@ -5,13 +5,17 @@ from .appearance import NCC, SSD
 from .errors import TrackingError
 from .ops.sampling import in_frame, reference_grid
 from .solvers import ESM, FALK, FCLK, IALK, ICLK
-from .warps import Affine, Homography, Similitude, Translation
+from .warps import ASRT, AST, IST, Affine, Homography, Isometry, Similitude, Translation
 
 
 _APPEARANCE = {"ssd": SSD, "ncc": NCC}
 _WARPS = {
     "translation": Translation,
+    "isometry": Isometry,
+    "ist": IST,
     "similitude": Similitude,
+    "ast": AST,
+    "asrt": ASRT,
     "affine": Affine,
     "homography": Homography,
 }
@@ -31,7 +35,7 @@ def _build(kind, spec, choices, *dependencies):
 
 
 class Tracker(nn.Module):
-    """Track a fixed grayscale template. Coordinates are rows of (x, y) pixels.
+    """Track a fixed grayscale or RGB template. Coordinates are rows of (x, y) pixels.
 
     Pass component names or dictionaries such as {"name": "falk", "max_iters": 10}.
     Resolution is (columns, rows). The module's device and dtype control sampling.
@@ -73,8 +77,9 @@ class Tracker(nn.Module):
 
     def _frame(self, frame) -> Tensor:
         image = torch.as_tensor(frame, device=self.state.device, dtype=self.state.dtype)
-        if image.ndim != 2 or min(image.shape) < 2:
-            raise ValueError("expected a grayscale frame of shape (H, W)")
+        rgb = image.ndim == 3 and image.shape[-1] == 3
+        if (image.ndim != 2 and not rgb) or min(image.shape[:2]) < 2:
+            raise ValueError("expected a grayscale (H, W) or RGB (H, W, 3) frame")
         if not torch.isfinite(image).all():
             raise ValueError("frame contains nonfinite intensities")
         return image
@@ -82,6 +87,8 @@ class Tracker(nn.Module):
     def initialize(self, frame, region) -> Tensor:
         """Set the reference from two opposite corners or V ordered convex vertices.
 
+        An RGB reference requires RGB frames. A grayscale reference accepts
+        either format and converts incoming RGB frames to grayscale.
         Sampling respects the caller's gradient mode. Use torch.inference_mode()
         around initialization and the update loop for inference-only sequences.
         """
@@ -100,8 +107,13 @@ class Tracker(nn.Module):
         if self.template is None:
             raise RuntimeError("call initialize(frame, region) first")
         image = self._frame(frame)
-        if image.shape != self.frame_shape:
-            raise ValueError(f"frame shape changed; expected {tuple(self.frame_shape)}")
+        if image.shape[:2] != self.frame_shape[:2]:
+            raise ValueError(f"frame shape changed; expected spatial size {tuple(self.frame_shape[:2])}")
+        if image.ndim != len(self.frame_shape):
+            if image.ndim == 2:
+                raise ValueError("an RGB template requires an RGB frame of shape (H, W, 3)")
+            red, green, blue = image.unbind(-1)
+            image = 0.299 * red + 0.587 * green + 0.114 * blue
         if state.shape != self.state.shape:
             raise ValueError(f"expected state of shape {tuple(self.state.shape)}")
         new_state = self.solver(image, self.points, self.template, state.to(self.state))

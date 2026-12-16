@@ -9,11 +9,10 @@ from ..warps import BaseSSM
 
 
 class BaseSM(torch.nn.Module):
-    """Align a fixed template to a grayscale frame by refining the warp state.
+    """Align a fixed template to a grayscale or RGB frame by refining the warp state.
 
-    A frame has shape (H, W). The reference points have shape (N, 2) in (x, y)
-    pixels, and the template holds one intensity per point, shape (N,).
-    With D warp parameters, the state has shape (D,) and the residual Jacobian (N, D).
+    N reference points give N*C scalar observations, interleaved by point.
+    All channels share the same D warp parameters and (N*C, D) residual Jacobian.
 
     Stop after max_iters steps or when the RMS motion of the samples falls below
     epsilon pixels. Set epsilon to zero to run a fixed number of steps.
@@ -41,13 +40,19 @@ class BaseSM(torch.nn.Module):
         """Sample the reference frame once, before tracking subsequent frames."""
         return sample(frame, points)
 
+    @staticmethod
+    def _repeat_points_per_channel(frame: torch.Tensor, points: torch.Tensor) -> torch.Tensor:
+        """Repeat each (x, y) once per channel in the sampler's R1, G1, B1, R2, ... order."""
+        return points if frame.ndim == 2 else points.repeat_interleave(frame.shape[-1], dim=0)
+
     def template_linearization(
         self, frame: torch.Tensor, points: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the template and its residual Jacobian for ICLK and ESM."""
         template, gradient = sample_with_gradient(frame, points)
         identity = self.warp.identity(points)
-        pixel_jacobian = self.warp.pixel_jacobian(points, identity, gradient)
+        observation_points = self._repeat_points_per_channel(frame, points)
+        pixel_jacobian = self.warp.pixel_jacobian(observation_points, identity, gradient)
 
         # At identity both patches equal the template. Moving the template rather
         # than the current patch reverses the sign of the residual derivative.
@@ -99,7 +104,7 @@ class BaseSM(torch.nn.Module):
         state: torch.Tensor,
         warped: torch.Tensor,
     ) -> torch.Tensor:
-        """Return the next state given `warped = self.warp(points, state)`."""
+        """Use N*C reference points for derivatives and N warped sites for sampling."""
         raise NotImplementedError
 
     def forward(
@@ -114,9 +119,11 @@ class BaseSM(torch.nn.Module):
         if not in_frame(warped, frame):
             raise TrackingError("initial warp is outside the image")
 
+        # Expand only the Jacobian rows. Sample and measure motion once per site.
+        observation_points = self._repeat_points_per_channel(frame, points)
         for _ in range(self.max_iters):
             try:
-                state = self.step(frame, points, template, state, warped)
+                state = self.step(frame, observation_points, template, state, warped)
             except torch.linalg.LinAlgError as exc:
                 raise TrackingError("could not solve the motion update") from exc
 
