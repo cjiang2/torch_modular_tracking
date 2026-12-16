@@ -16,7 +16,7 @@ class ICLK(BaseSM):
         return template
 
     def step(self, frame, points, template, state, warped):
-        residual = self.appearance.residual(template, sample(frame, warped))
+        residual, _ = self.appearance.linearize(template, sample(frame, warped))
         delta = -(self.template_pinv @ residual)
         # The solved increment moved the template, so apply its inverse.
         return self.warp.compose(state, self.warp.inverse(delta))

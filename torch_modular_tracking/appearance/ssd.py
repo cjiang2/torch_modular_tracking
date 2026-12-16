@@ -4,10 +4,17 @@ from .base import BaseAM
 
 
 class SSD(BaseAM):
-    """Half the sum of squared differences between corresponding samples."""
+    r"""Half the sum of squared differences over $N$ aligned samples.
 
-    def residual(self, template: Tensor, current: Tensor) -> Tensor:
-        return current - template
+    For template $T$ and current patch $C$:
 
-    def linearize(self, template, current, pixel_jacobian, *, template_gradient=False):
-        return self.residual(template, current), pixel_jacobian
+    $$
+    d_{\mathrm{SSD}}(T, C) = \frac{1}{2}\sum_{i=1}^{N}(C_i - T_i)^2.
+    $$
+    """
+
+    def compute_mat(self, template: Tensor, current: Tensor) -> Tensor:
+        return 0.5 * (current - template).square().sum()
+
+    def linearize(self, template, current, pixel_jacobian=None, *, template_gradient=False):
+        return current - template, pixel_jacobian
