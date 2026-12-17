@@ -1,6 +1,6 @@
 # torch-modular-tracking
 
-A minimal port of Modular Tracking Framework. Apply registration-based motion tracking to a point, rectangle, or polygon in a video, all in PyTorch.
+A minimal port of [Modular Tracking Framework](https://sites.ualberta.ca/~vis/mtf/index.html). Apply registration-based motion tracking to a point, rectangle, or polygon in a video, all in PyTorch.
 
 <p align="center">
   <img src="assets/book3.gif" alt="Book3: tracking the book cover as it moves closer to the camera">
