@@ -6,7 +6,8 @@ from .appearance import (
     Charbonnier, GemanMcClure, PerChannelNCC,
 )
 from .errors import TrackingError
-from .ops.sampling import in_frame, masked_grid, region_vertices
+from .ops.polygons import masked_grid, prepare_region
+from .ops.sampling import in_frame
 from .solvers import ESM, FALK, FCLK, IALK, ICLK
 from .warps import ASRT, AST, IST, Affine, Homography, Isometry, Similitude, Translation
 
@@ -112,16 +113,23 @@ class Tracker(nn.Module):
             raise ValueError("frame contains nonfinite intensities")
         return frame
 
-    def initialize(self, frame: Tensor, region) -> Tensor:
-        """Set the reference from two opposite corners or V ordered convex vertices.
+    def initialize(self, frame: Tensor, region, padding: float = 0) -> Tensor:
+        """Fit one motion to the convex hull of (x, y) points in any order.
+
+        Padding expands the hull by a square of radius `padding` pixels. Use
+        positive padding for a single point or collinear points. Two unpadded
+        points expand to four rectangle corners; all other outputs follow input order.
 
         Sampling respects the caller's gradient mode. Use torch.inference_mode()
         around initialization and the update loop for inference-only sequences.
         """
         frame = self._frame(frame)
         # Build the same pixel grid for every warp, then promote it once for fitting.
-        vertices = region_vertices(frame, region, dtype=self.state.dtype)
-        points = masked_grid(vertices, self.resolution).to(dtype=frame.dtype)
+        region = torch.as_tensor(region, dtype=self.state.dtype, device=frame.device)
+        vertices, polygon = prepare_region(region, padding)
+        if not in_frame(vertices, frame):
+            raise ValueError("region must lie within the image")
+        points = masked_grid(polygon, self.resolution, image_shape=frame.shape[-2:]).to(frame.dtype)
         if len(points) < self.warp.dof:
             raise ValueError("too few samples for this motion model; increase resolution")
 
