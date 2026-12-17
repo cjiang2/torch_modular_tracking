@@ -2,14 +2,14 @@ from pathlib import Path
 
 import yaml
 
-from .legacy_config import load_mtf_cfg
+from .legacy_config import load_mtf_config
 
 
 def load_config(path: str | Path) -> dict:
     """Load a YAML preset, MTF .cfg file or MTF configuration directory."""
     path = Path(path)
     if path.is_dir() or path.suffix.lower() == ".cfg":
-        return load_mtf_cfg(path)
+        return load_mtf_config(path, _stacklevel=3)
     return load_yaml(path)
 
 
