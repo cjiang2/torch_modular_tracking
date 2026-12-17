@@ -10,7 +10,7 @@ from .appearance import (
 from .errors import TrackingError
 from .ops.polygons import masked_grid, prepare_region
 from .ops.sampling import in_frame
-from .solvers import ESM, FALK, FCLK, IALK, ICLK
+from .solvers import ESM, FALK, FCLK, IALK, ICLK, LMES
 from .warps import ASRT, AST, IST, Affine, Homography, Isometry, Similitude, Translation
 
 
@@ -40,7 +40,7 @@ _WARPS = {
     "affine": Affine,
     "homography": Homography,
 }
-_SOLVERS = {"falk": FALK, "ialk": IALK, "fclk": FCLK, "iclk": ICLK, "esm": ESM}
+_SOLVERS = {"falk": FALK, "ialk": IALK, "fclk": FCLK, "iclk": ICLK, "esm": ESM, "lmes": LMES}
 
 
 def _build(kind, spec, choices, *dependencies):
