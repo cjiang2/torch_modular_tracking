@@ -108,6 +108,20 @@ def select_points(image, padding=0):
         cv2.destroyWindow(window)
 
 
+def mp4_writer(path, fps, size):
+    """Accept OpenCV BGR frames and write a browser-compatible H.264 MP4."""
+    from imageio_ffmpeg import write_frames
+
+    writer = write_frames(
+        str(path), size, fps=fps, codec="libx264", pix_fmt_in="bgr24",
+        pix_fmt_out="yuv420p", macro_block_size=1, quality=None,
+        output_params=["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-profile:v", "baseline",
+                       "-crf", "16", "-movflags", "+faststart"],
+    )
+    next(writer)
+    return writer
+
+
 def play(frames, fps, output):
     window = "Tracking | h toggle outline | q or Esc to quit"
     writer = None
@@ -125,11 +139,9 @@ def play(frames, fps, output):
                 if writer is None:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     size = image.shape[1], image.shape[0]
-                    writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
-                    if not writer.isOpened():
-                        raise OSError(f"cannot write {output}")
+                    writer = mp4_writer(output, fps, size)
                     print(f"Saving annotated video to {output}")
-                writer.write(image)
+                writer.send(image)
             else:
                 cv2.imshow(window, image)
                 key = cv2.waitKey(max(1, round(1000 / fps))) & 0xFF
@@ -139,6 +151,6 @@ def play(frames, fps, output):
                     break
     finally:
         if writer is not None:
-            writer.release()
+            writer.close()
         elif not output:
             cv2.destroyAllWindows()
