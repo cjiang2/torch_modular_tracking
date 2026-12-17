@@ -16,7 +16,7 @@ class SSIM(Appearance):
     $$
     """
 
-    reuse_template_jacobian = True
+    template_linearization = "at_match"
 
     def __init__(self, data_range: float = 1.0, k1: float = 0.01, k2: float = 0.03):
         super().__init__()

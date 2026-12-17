@@ -13,7 +13,7 @@ class SPSS(Appearance):
     $$
     """
 
-    reuse_template_jacobian = True
+    template_linearization = "at_match"
 
     def __init__(self, data_range: float = 1.0, k: float = 0.01):
         super().__init__()

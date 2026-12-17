@@ -1,4 +1,4 @@
-from .base import Appearance
+from .base import Appearance, jacobian_rows
 
 
 class SSD(Appearance):
@@ -11,7 +11,10 @@ class SSD(Appearance):
     $$
     """
 
-    reuse_template_jacobian = True
+    template_linearization = "at_match"
 
     def residual(self, template, current):
         return current - template
+
+    def local_system(self, template, current, J_image):
+        return self.residual(template, current).flatten(), jacobian_rows(J_image)

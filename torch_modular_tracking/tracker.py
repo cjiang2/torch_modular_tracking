@@ -1,3 +1,5 @@
+from math import isfinite
+
 import torch
 from torch import Tensor, nn
 
@@ -120,11 +122,14 @@ class Tracker(nn.Module):
 
     def _frame(self, frame: Tensor) -> Tensor:
         """Convert directly to the precision used for sampling and solving."""
-        if not isinstance(frame, Tensor) or frame.ndim != 3 or frame.shape[0] not in (1, 3):
-            raise ValueError("expected a (1, H, W) or (3, H, W) frame")
+        if not isinstance(frame, Tensor) or frame.ndim != 3 or frame.shape[0] not in (1, 3) or not frame.numel():
+            raise ValueError("expected a nonempty (1, H, W) or (3, H, W) frame")
         compute_dtype = torch.float64 if isinstance(self.warp, Homography) else self.state.dtype
+        # Bytes always convert to finite values. Otherwise check after casting:
+        # the maximum magnitude propagates NaN and either sign of infinity.
+        check_finite = frame.dtype != torch.uint8
         frame = frame.to(device=self.state.device, dtype=compute_dtype)
-        if not torch.isfinite(frame).all():
+        if check_finite and not isfinite(frame.abs().amax().item()):
             raise ValueError("frame contains nonfinite intensities")
         return frame
 

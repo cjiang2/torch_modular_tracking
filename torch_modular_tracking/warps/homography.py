@@ -3,7 +3,7 @@ from torch import Tensor
 
 from ..errors import TrackingError
 from ..ops.projective import project_points
-from .base import Warp, rows
+from .base import Warp, rows, valid_scale
 
 
 class Homography(Warp):
@@ -30,10 +30,11 @@ class Homography(Warp):
 
     def from_matrix(self, matrix: Tensor) -> Tensor:
         # Composition and inversion can change the arbitrary projective scale.
-        if not torch.isfinite(matrix[2, 2]) or matrix[2, 2].abs() <= 1e-8:
+        scale = matrix[2, 2]
+        if not valid_scale(scale):
             raise TrackingError("cannot normalize the homography")
         identity = torch.eye(3, device=matrix.device, dtype=matrix.dtype)
-        return (matrix / matrix[2, 2] - identity).flatten()[:8]
+        return (matrix / scale - identity).flatten()[:8]
 
     def compose_exp(self, state: Tensor, delta: Tensor) -> Tensor:
         """Right-compose the exponential of a trace-free generator."""

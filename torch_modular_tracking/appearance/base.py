@@ -15,36 +15,6 @@ def _forward_ad():
         yield
 
 
-def jacfwd(residual, template, current, J_image):
-    """Differentiate r(T, C + J_image @ delta) at zero, returning r and its motion Jacobian."""
-
-    def perturbed(delta):
-        pixels = current + J_image @ delta
-        r = residual(template, pixels).flatten()
-        return r, r  # has_aux keeps the residual from the same evaluation.
-
-    with _forward_ad():
-        zero = J_image.new_zeros(J_image.shape[-1])
-        J, r = torch.func.jacfwd(perturbed, has_aux=True)(zero)
-    # Python float constants can promote scalar tangents to float64 in forward AD.
-    return r, J.to(r)
-
-
-def fast_jacfwd(residual, template, current, J_image):
-    """Compute the same (r, J) by passing each column of J_image directly through r."""
-
-    def error(pixels):
-        return residual(template, pixels).flatten()
-
-    def column(direction):
-        return torch.func.jvp(error, (current,), (direction,))
-
-    # All directions share the same residual. Stack only the derivatives.
-    with _forward_ad():
-        r, J = torch.vmap(column, in_dims=-1, out_dims=(None, -1))(J_image)
-    return r, J.to(r)
-
-
 def jacobian_rows(J: Tensor) -> Tensor:
     """Combine sites and channels into rows, keeping one column per parameter."""
     return J.reshape(-1, J.shape[-1])
@@ -60,13 +30,13 @@ class Appearance(nn.Module):
     """Compare aligned (N, C) patches. A vector is shorthand for a single channel.
 
     Define residual() for a least-squares loss with automatic differentiation.
-    Optionally provide local_system(template, current, J_image) for an analytical
-    Jacobian. Other objectives define forward() and their own local_system().
+    Override local_system() for an analytical Jacobian. Other objectives
+    define forward() and their own local_system().
     """
 
-    # Opt in only when ICLK and ESM can reuse the derivative at a perfect match.
-    reuse_template_jacobian = False
-    local_system = None
+    # ICLK and ESM use the current pair unless the template side is
+    # linearized at a perfect match (current = template).
+    template_linearization = "per_pair"
 
     def forward(self, template: Tensor, current: Tensor) -> Tensor:
         check_patches(template, current)
@@ -74,5 +44,19 @@ class Appearance(nn.Module):
         return 0.5 * residual.square().sum()
 
     def residual(self, template: Tensor, current: Tensor) -> Tensor:
-        """Return signed errors before squaring and summing. The solver flattens them."""
+        """Return signed errors before squaring and summing."""
         raise NotImplementedError
+
+    def local_system(self, template: Tensor, current: Tensor, J_image: Tensor) -> tuple[Tensor, Tensor]:
+        """Return r and A for ½‖r + Aδ‖², with A = (∂r/∂current) J_image."""
+        def error(pixels):
+            return self.residual(template, pixels).flatten()
+
+        def column(direction):
+            return torch.func.jvp(error, (current,), (direction,))
+
+        # All motion directions share the same residual. Stack only the derivatives.
+        with _forward_ad():
+            r, A = torch.vmap(column, in_dims=-1, out_dims=(None, -1))(J_image)
+        # Python constants can promote scalar tangents to float64 in forward AD.
+        return r, A.to(r)

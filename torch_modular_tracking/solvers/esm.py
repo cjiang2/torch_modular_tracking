@@ -27,12 +27,12 @@ class ESM(Solver):
         J_image = gradient @ J_warp
 
         if "J_residual_T" in reference:
-            residual, J_residual = self.local_system(template, current, J_image)
+            residual, J_residual = self.appearance.local_system(template, current, J_image)
             J_esm = 0.5 * (reference["J_residual_T"] + J_residual)
         else:
             # Pair-dependent weights must apply to both image derivatives equally.
             J_mean = 0.5 * (reference["J_image_T"] + J_image)
-            residual, J_esm = self.local_system(template, current, J_mean)
+            residual, J_esm = self.appearance.local_system(template, current, J_mean)
 
         delta = solve(J_esm, -residual)
         if self.exponential:

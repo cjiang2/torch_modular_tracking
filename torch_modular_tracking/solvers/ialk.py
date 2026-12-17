@@ -28,6 +28,6 @@ class IALK(Solver):
             # Spatial transport leaves the gradient in template intensity units.
             gain = self.appearance.contrast_ratio(template, current)
             J_image = J_image * gain[:, None]
-        residual, J_residual = self.local_system(template, current, J_image)
+        residual, J_residual = self.appearance.local_system(template, current, J_image)
         delta = solve(J_residual, -residual)
         return state + delta

@@ -10,7 +10,7 @@ class RSCV(SCV):
     """
 
     # Bin assignments depend on the current patch.
-    reuse_template_jacobian = False
+    template_linearization = "per_pair"
 
     def residual(self, template, current):
         return self._center(current, current - template)

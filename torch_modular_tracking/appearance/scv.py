@@ -14,7 +14,7 @@ class SCV(Appearance):
     Fit a mean offset per bin so an identity map preserves sub-bin intensities.
     """
 
-    reuse_template_jacobian = True
+    template_linearization = "at_match"
 
     def __init__(self, bins: int = 64):
         super().__init__()

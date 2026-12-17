@@ -25,6 +25,6 @@ class ICLK(Solver):
             residual = self.appearance.residual(template, current).flatten()
             delta = reference["gain"] @ residual
         else:
-            residual, J_residual = self.local_system(template, current, reference["J_image_T"])
+            residual, J_residual = self.appearance.local_system(template, current, reference["J_image_T"])
             delta = solve(J_residual, residual)
         return self.warp.compose(state, self.warp.inverse(delta))

@@ -1,7 +1,15 @@
+from math import isfinite
+
 import torch
 from torch import Tensor, nn
 
 from ..errors import TrackingError
+
+
+def valid_scale(scale: Tensor) -> bool:
+    """Read the scalar once for both checks, leaving the tensor in the graph."""
+    value = scale.item()
+    return isfinite(value) and abs(value) > 1e-8
 
 
 def rows(dx: tuple[Tensor, ...], dy: tuple[Tensor, ...]) -> Tensor:
@@ -45,8 +53,7 @@ class Warp(nn.Module):
 
     @staticmethod
     def _validate(matrix: Tensor):
-        det = torch.linalg.det(matrix)
-        if not torch.isfinite(det) or det.abs() <= 1e-8:
+        if not valid_scale(torch.linalg.det(matrix)):
             raise TrackingError("singular or nonfinite warp")
 
     def forward(self, points: Tensor, state: Tensor) -> Tensor:

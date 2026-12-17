@@ -2,7 +2,7 @@ import torch
 from torch import Tensor
 
 from ..errors import TrackingError
-from .base import Appearance
+from .base import Appearance, jacobian_rows
 
 
 class NCC(Appearance):
@@ -23,29 +23,38 @@ class NCC(Appearance):
     $$
     """
 
-    reuse_template_jacobian = True
+    template_linearization = "at_match"
 
     def _columns(self, pixels: Tensor) -> Tensor:
         """Joint NCC normalizes all intensities together in one column."""
         return pixels.reshape(-1, 1)
 
-    def _normalize(self, pixels: Tensor) -> Tensor:
-        values = self._columns(pixels)
-        centered = values - values.mean(0)
-        norm = centered.norm(dim=0)
-        noise = 2 * torch.finfo(values.dtype).eps * values.abs().amax(0)
-        if (norm <= noise * len(values) ** 0.5).any():
-            raise TrackingError("NCC needs a patch with nonzero contrast")
-        return centered / norm
-
     def _scale(self, unit: Tensor) -> float:
         # Average the squared distances across independently normalized columns.
         return unit.shape[1] ** -0.5
 
+    def _residual_terms(self, template, current):
+        # Normalize both patches along the sample axis and check contrast once.
+        values = torch.stack((self._columns(template), self._columns(current)))
+        centered = values - values.mean(1, keepdim=True)
+        norms = centered.norm(dim=1)
+        noise = 2 * torch.finfo(values.dtype).eps * values.abs().amax(1)
+        if (norms <= noise * values.shape[1] ** 0.5).any():
+            raise TrackingError("NCC needs a patch with nonzero contrast")
+        reference, unit = centered / norms[:, None]
+        return self._scale(unit) * (unit - reference), unit, norms[1]
+
     def residual(self, template: Tensor, current: Tensor) -> Tensor:
-        reference = self._normalize(template)
-        unit = self._normalize(current)
-        return self._scale(unit) * (unit - reference)
+        return self._residual_terms(template, current)[0]
+
+    def local_system(self, template, current, J_image):
+        residual, unit, norm = self._residual_terms(template, current)
+        # Differentiate centering, then project each direction onto the unit sphere's tangent.
+        J = J_image.reshape(*unit.shape, -1)
+        J = J - J.mean(0)
+        u = unit[..., None]
+        tangent = J - u * (u * J).sum(0)
+        return residual.flatten(), self._scale(unit) * jacobian_rows(tangent / norm[:, None])
 
     def contrast_ratio(self, template: Tensor, current: Tensor) -> Tensor:
         """Convert template intensity changes to current units, one gain per column."""

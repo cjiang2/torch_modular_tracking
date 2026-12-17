@@ -3,14 +3,11 @@ from math import isfinite
 import torch
 from torch import Tensor, nn
 
-from ..appearance import Appearance, fast_jacfwd, jacfwd
+from ..appearance import Appearance
 from ..errors import TrackingError
 from ..ops.projective import shift_origin
 from ..ops.sampling import in_frame, sample, sample_with_gradient
 from ..warps import Homography, Warp
-
-
-_AUTODIFF = {"jacfwd": jacfwd, "fast_jacfwd": fast_jacfwd}
 
 
 def balanced_qr(J: Tensor) -> tuple[Tensor, Tensor]:
@@ -24,7 +21,9 @@ def balanced_qr(J: Tensor) -> tuple[Tensor, Tensor]:
     Q, R = torch.linalg.qr(J / norms)
     # Interpolation roundoff accumulates across samples, not just the rows of R.
     rtol = max(samples**0.5, dof) * torch.finfo(R.dtype).eps
-    if torch.linalg.matrix_rank(R, rtol=rtol) < dof:
+    # Rank is a host decision. Copying the small R (at most 8×8 here) is
+    # cheaper than synchronizing a CUDA SVD. Keep the solve on the original R.
+    if torch.linalg.matrix_rank(R.detach().cpu(), rtol=rtol) < dof:
         raise TrackingError("the tracked region cannot constrain this motion")
     return Q, R * norms
 
@@ -41,7 +40,6 @@ class Solver(nn.Module):
 
     At N sites with C channels, the image Jacobian is (N, C, 2) @ (N, 2, D).
     All C channels at one site share the same geometric derivative.
-    Use autodiff="fast_jacfwd" to propagate its columns directly through the residual.
 
     Homographies use the mean reference point as the solver origin by default.
     Set center_target=False to solve directly in image coordinates.
@@ -61,7 +59,6 @@ class Solver(nn.Module):
         max_iters: int = 30,
         epsilon: float = 0.01,
         center_target: bool = True,
-        autodiff: str = "jacfwd",
     ) -> None:
         super().__init__()
         if type(max_iters) is not int or max_iters < 1:
@@ -70,24 +67,15 @@ class Solver(nn.Module):
             raise ValueError("epsilon must be a nonnegative finite pixel distance")
         if not isinstance(center_target, bool):
             raise ValueError("center_target must be a boolean")
-        if not isinstance(autodiff, str) or autodiff not in _AUTODIFF:
-            raise ValueError("autodiff must be 'jacfwd' or 'fast_jacfwd'")
-        self.differentiate = _AUTODIFF[autodiff]
+        if hasattr(appearance, "reuse_template_jacobian"):
+            raise TypeError("replace reuse_template_jacobian with template_linearization")
+        if appearance.template_linearization not in ("at_match", "per_pair"):
+            raise ValueError("template_linearization must be 'at_match' or 'per_pair'")
         self.appearance = appearance
         self.warp = warp
         self.max_iters = max_iters
         self.epsilon = epsilon
         self.center_target = center_target
-
-    def local_system(self, template: Tensor, current: Tensor, J_image: Tensor) -> tuple[Tensor, Tensor]:
-        """Return r and A for ½‖r + Aδ‖².
-
-        Use the model's analytical Jacobian or local approximation when supplied.
-        Otherwise differentiate its residual along the columns of J_image.
-        """
-        if self.appearance.local_system is not None:
-            return self.appearance.local_system(template, current, J_image)
-        return self.differentiate(self.appearance.residual, template, current, J_image)
 
     def prepare_reference(self, frame: Tensor, points: Tensor) -> dict[str, Tensor]:
         """Sample in image pixels and prepare all fixed terms in solver coordinates X."""
@@ -116,9 +104,9 @@ class Solver(nn.Module):
         J_identity = self.warp.jacobian(X, self.warp.identity(X))
         J_image_T = gradient_T @ J_identity
         J_residual_T = None
-        if self.appearance.reuse_template_jacobian:
+        if self.appearance.template_linearization == "at_match":
             # At a match C = T, only the current argument is perturbed.
-            _, J_residual_T = self.local_system(template, template, J_image_T)
+            _, J_residual_T = self.appearance.local_system(template, template, J_image_T)
         return J_identity, J_image_T, J_residual_T
 
     def step(
