@@ -87,7 +87,6 @@ def parse_args():
     if not isfinite(args.padding) or args.padding < 0:
         parser.error("--padding must be finite and nonnegative")
     interactive = opencv.can_display()
-    use_badge = args.video is None or (not interactive and args.video.resolve() == VIDEO)
     args.video = args.video or VIDEO
     args.blur = 1
     if args.points:
@@ -97,7 +96,7 @@ def parse_args():
     elif args.video.resolve() == GEL_VIDEO and not args.select:
         args.points = GEL_RIM
         args.blur = 21
-    elif use_badge and not args.select:
+    elif args.video.resolve() == VIDEO and not args.select:
         args.points = OCTAGON
 
     if not interactive:
