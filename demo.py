@@ -3,20 +3,18 @@
 import argparse
 from math import cos, isfinite, sin, tau
 from pathlib import Path
-import sys
 
 import cv2
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
-if __package__ is None:
-    sys.path.insert(0, str(ROOT))
-
-from examples.make_polygon_stress import OCTAGON, VIDEO
 from torch_modular_tracking import Tracker, TrackingError
 from torch_modular_tracking.utils import load_config, opencv
 
 
+ROOT = Path(__file__).resolve().parent
+VIDEO = ROOT / "examples/polygon.mp4"
+OCTAGON = [(94, 137), (146, 103), (276, 103), (318, 146),
+           (318, 240), (272, 281), (138, 281), (94, 236)]
 GEL_VIDEO = ROOT / "examples/gel.mp4"
 GEL_RIM = [(493 + 235 * cos(tau * i / 32), 399 + 232 * sin(tau * i / 32))
            for i in range(32)]
