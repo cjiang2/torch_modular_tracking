@@ -2,6 +2,7 @@ import torch
 from torch import Tensor
 
 from ._histogram import HistogramAppearance
+from .base import check_patches, jacobian_rows
 
 
 class KLD(HistogramAppearance):
@@ -21,19 +22,18 @@ class KLD(HistogramAppearance):
         log_ratio = sign * (sign * difference / torch.minimum(candidate, reference)).log1p()
         return candidate, difference, log_ratio
 
-    def cost(self, template: Tensor, current: Tensor) -> Tensor:
+    def forward(self, template: Tensor, current: Tensor) -> Tensor:
+        check_patches(template, current)
         weights, _ = self._soft_bins(template, current)
         candidate, difference, log_ratio = self._histograms(weights)
         # The differences sum to zero; cancel the linear term within each bin.
         return (candidate * log_ratio - difference).sum()
 
-    def linearize(self, template, current, J_image=None, *, template_units=False):
-        weights, slopes = self._soft_bins(template, current, derivatives=J_image is not None)
+    def local_system(self, template, current, J_image):
+        weights, slopes = self._soft_bins(template, current, derivatives=True)
         candidate, _, log_ratio = self._histograms(weights)
         # Fisher scoring: Jᵀr gives the KL gradient, JᵀJ weights bins by 1/p.
         scale = candidate.sqrt()
         residual = scale * log_ratio
-        if J_image is None:
-            return residual, None
-        J_histogram = (slopes[1].T @ J_image) / len(current)
+        J_histogram = (slopes[1].T @ jacobian_rows(J_image)) / current.numel()
         return residual, J_histogram / scale[:, None]

@@ -1,16 +1,16 @@
-from .base import Solver, image_jacobian, solve
+from .base import Solver, solve
 
 
 class FCLK(Solver):
     """Forward compositional Lucas–Kanade."""
 
-    def _cache_derivatives(self, X, template, gradient_T):
+    def _reference_derivatives(self, X, template, gradient_T):
         J_identity = self.warp.jacobian(X, self.warp.identity(X))
-        self.register_buffer("J_identity", J_identity, persistent=False)
+        return {"J_identity": J_identity}
 
-    def step(self, points, state, template, current, gradient):
-        J_warp = self.warp.right_jacobian(points, state, self.J_identity)
-        J_image = image_jacobian(gradient, J_warp)
-        residual, J_residual = self.appearance.linearize(template, current, J_image)
+    def step(self, points, state, reference, current, gradient):
+        J_warp = self.warp.right_jacobian(points, state, reference["J_identity"])
+        J_image = gradient @ J_warp
+        residual, J_residual = self.local_system(reference["template"], current, J_image)
         delta = solve(J_residual, -residual)
         return self.warp.compose(state, delta)

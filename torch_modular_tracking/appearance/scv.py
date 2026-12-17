@@ -14,7 +14,7 @@ class SCV(Appearance):
     Fit a mean offset per bin so an identity map preserves sub-bin intensities.
     """
 
-    condition_on_current = False
+    reuse_template_jacobian = True
 
     def __init__(self, bins: int = 64):
         super().__init__()
@@ -22,24 +22,17 @@ class SCV(Appearance):
             raise ValueError("bins must be an integer >= 2")
         self.bins = bins
 
-    def _center(self, source: Tensor, values: Tensor) -> Tensor:
-        """Subtract the conditional mean of each column within each intensity bin."""
+    def _center(self, source: Tensor, error: Tensor) -> Tensor:
+        """Subtract the mean error within each intensity bin."""
+        # Bin assignments are discrete; only the errors within a bin vary locally.
+        source = source.detach().flatten()
+        error = error.flatten()
         lo, hi = source.aminmax()
         span = (hi - lo).clamp_min(torch.finfo(source.dtype).eps)
         index = ((source - lo) / span * (self.bins - 1)).round().long()
-        means = values.new_zeros(self.bins, values.shape[1])
-        means.scatter_reduce_(0, index[:, None].expand_as(values), values, "mean", include_self=False)
-        return values - means[index]
+        means = error.new_zeros(self.bins)
+        means.scatter_reduce_(0, index, error, "mean", include_self=False)
+        return error - means[index]
 
-    def template_jacobian(self, template, J_image_T):
-        if self.condition_on_current:
-            return None
-        return self._center(template, J_image_T)
-
-    def linearize(self, template, current, J_image=None, *, template_units=False):
-        source = current if self.condition_on_current else template
-        error = (current - template)[:, None]
-        # For fixed bin assignments, the error and all its derivatives center alike.
-        columns = error if J_image is None else torch.cat((error, J_image), dim=1)
-        centered = self._center(source, columns)
-        return centered[:, 0], None if J_image is None else centered[:, 1:]
+    def residual(self, template: Tensor, current: Tensor) -> Tensor:
+        return self._center(template, current - template)

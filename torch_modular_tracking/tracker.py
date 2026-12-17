@@ -57,7 +57,7 @@ class Tracker(nn.Module):
     """Track a fixed grayscale or RGB template. Coordinates are rows of (x, y) pixels.
 
     Pass one (1, H, W) grayscale or (3, H, W) RGB tensor per frame.
-    Use the same channels and preprocessing throughout the sequence.
+    Use the same frame shape and preprocessing throughout the sequence.
     Coordinates refer to the processed image. Intensities are cast without rescaling.
     Select the tracker dtype before initialization. Device-only moves are safe afterward.
 
@@ -78,11 +78,9 @@ class Tracker(nn.Module):
         warp = _build("warp", warp, _WARPS)
         self.solver = _build("solver", solver, _SOLVERS, appearance, warp)
 
-        # Runtime target data moves with .to(), independently of learned weights.
         self.register_buffer("state", torch.empty(0), persistent=False)
-        self.register_buffer("vertices", None, persistent=False)
-        self.register_buffer("_reference_pixels", None, persistent=False)
-        self.register_buffer("template", None, persistent=False)
+        self._reference = nn.Module()
+        self._frame_shape = None
 
     @property
     def appearance(self):
@@ -93,20 +91,37 @@ class Tracker(nn.Module):
         return self.solver.warp
 
     @property
+    def reference(self) -> dict[str, Tensor]:
+        """Fixed target tensors, including the derivatives used by this solver."""
+        # Get the current buffers: .to() can replace the tensors.
+        return dict(self._reference.named_buffers())
+
+    @property
+    def vertices(self) -> Tensor | None:
+        return self.reference.get("vertices")
+
+    @property
+    def template(self) -> Tensor | None:
+        """Reference intensities, one row per point and one column per channel."""
+        return self.reference.get("template")
+
+    @property
     def points(self) -> Tensor | None:
         """Reference pixels in the same precision as the public warp state."""
-        if self._reference_pixels is None:
-            return None
-        return self._reference_pixels.to(dtype=self.state.dtype)
+        points = self.reference.get("points")
+        return None if points is None else points.to(dtype=self.state.dtype)
 
     @property
     def region(self) -> Tensor:
-        if self.vertices is None:
+        vertices = self.vertices
+        if vertices is None:
             raise RuntimeError("call initialize(frame, region) first")
-        return self.warp(self.vertices, self.state)
+        return self.warp(vertices, self.state)
 
     def _frame(self, frame: Tensor) -> Tensor:
         """Convert directly to the precision used for sampling and solving."""
+        if not isinstance(frame, Tensor) or frame.ndim != 3 or frame.shape[0] not in (1, 3):
+            raise ValueError("expected a (1, H, W) or (3, H, W) frame")
         compute_dtype = torch.float64 if isinstance(self.warp, Homography) else self.state.dtype
         frame = frame.to(device=self.state.device, dtype=compute_dtype)
         if not torch.isfinite(frame).all():
@@ -133,35 +148,35 @@ class Tracker(nn.Module):
         if len(points) < self.warp.dof:
             raise ValueError("too few samples for this motion model; increase resolution")
 
-        # Template derivatives need the new channel count before the target is accepted.
-        previous_channels = None
-        if isinstance(self.appearance, PerChannelNCC):
-            previous_channels = self.appearance.channels
-            self.appearance.channels = frame.shape[0]
-        try:
-            template = self.solver.prepare_template(frame, points)
-        except Exception:
-            if previous_channels is not None:
-                self.appearance.channels = previous_channels
-            raise
-
-        self.state = self.warp.identity(vertices)
-        self.vertices, self._reference_pixels, self.template = vertices, points, template
-        return self.region
+        reference = self.solver.prepare_reference(frame, points)
+        reference["vertices"] = vertices
+        # Build the complete target before replacing the previous one.
+        buffers = nn.Module()
+        for name, tensor in reference.items():
+            buffers.register_buffer(name, tensor, persistent=False)
+        state = self.warp.identity(vertices)
+        initial = self.warp(vertices, state)
+        self._reference = buffers
+        self._frame_shape = frame.shape
+        self.state = state
+        return initial
 
     def forward(self, frame: Tensor, state: Tensor) -> tuple[Tensor, Tensor]:
         """Return the refined pose and vertices without changing the stored pose."""
-        if self.template is None:
+        reference = self.reference
+        if not reference:
             raise RuntimeError("call initialize(frame, region) first")
         if state.shape != self.state.shape:
             raise ValueError(f"expected state of shape {tuple(self.state.shape)}")
         frame = self._frame(frame)
-        if self.template.dtype != frame.dtype:
+        if frame.shape != self._frame_shape:
+            raise ValueError(f"expected frame shape {tuple(self._frame_shape)}, got {tuple(frame.shape)}")
+        if reference["template"].dtype != frame.dtype:
             raise RuntimeError("template precision changed; call initialize(frame, region) again")
         seed = state.to(device=frame.device, dtype=frame.dtype)
-        pose = self.solver(frame, self._reference_pixels, self.template, seed)
+        pose = self.solver(frame, reference, seed)
         refined = pose.to(dtype=self.state.dtype)
-        vertices = self.warp(self.vertices, refined)
+        vertices = self.warp(reference["vertices"], refined)
         if not in_frame(vertices, frame):
             raise TrackingError("tracked region left the image")
         return refined, vertices

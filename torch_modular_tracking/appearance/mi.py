@@ -2,6 +2,7 @@ import torch
 from torch import Tensor
 
 from ._histogram import HistogramAppearance
+from .base import check_patches, jacobian_rows
 
 
 class MI(HistogramAppearance):
@@ -23,12 +24,13 @@ class MI(HistogramAppearance):
         independent = joint.sum(1, keepdim=True) * marginal_T
         return joint, (joint / independent).log()
 
-    def cost(self, template: Tensor, current: Tensor) -> Tensor:
+    def forward(self, template: Tensor, current: Tensor) -> Tensor:
+        check_patches(template, current)
         bins, _ = self._soft_bins(template, current)
         joint, log_ratio = self._statistics(*bins)
         return -(joint * log_ratio).sum()
 
-    def linearize(self, template, current, J_image=None, *, template_units=False):
+    def local_system(self, template, current, J_image):
         (reference, candidate), (dt, dc) = self._soft_bins(template, current, derivatives=True)
         _, log_ratio = self._statistics(reference, candidate)
         if self.cumulative:
@@ -42,4 +44,4 @@ class MI(HistogramAppearance):
         curvature = (dc * (dt @ weights.T)).sum(1).abs().mean()
         scale = curvature.sqrt()
         residual = gradient / scale.clamp_min(torch.finfo(current.dtype).tiny)
-        return residual, None if J_image is None else scale * J_image
+        return residual, scale * jacobian_rows(J_image)

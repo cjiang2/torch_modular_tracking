@@ -5,14 +5,6 @@ from ..errors import TrackingError
 from .base import Appearance
 
 
-def project(unit: Tensor, norm: Tensor, J_image: Tensor) -> Tensor:
-    """Center each derivative column and remove its component along the unit vector."""
-    columns = J_image.reshape(*unit.shape, -1)
-    Q = columns - columns.mean(0)
-    tangent = Q - unit[..., None] * (unit[..., None] * Q).sum(0)
-    return (tangent / norm[:, None]).flatten(0, 1)
-
-
 class NCC(Appearance):
     r"""One minus normalized cross-correlation over $N$ aligned samples.
 
@@ -31,34 +23,33 @@ class NCC(Appearance):
     $$
     """
 
-    # Joint NCC treats all intensities as one vector. PerChannelNCC uses K columns.
-    channels = 1
+    reuse_template_jacobian = True
 
-    def _normalize(self, pixels: Tensor) -> tuple[Tensor, Tensor]:
-        values = pixels.reshape(-1, self.channels)
+    def _columns(self, pixels: Tensor) -> Tensor:
+        """Joint NCC normalizes all intensities together in one column."""
+        return pixels.reshape(-1, 1)
+
+    def _normalize(self, pixels: Tensor) -> Tensor:
+        values = self._columns(pixels)
         centered = values - values.mean(0)
         norm = centered.norm(dim=0)
         noise = 2 * torch.finfo(values.dtype).eps * values.abs().amax(0)
         if (norm <= noise * len(values) ** 0.5).any():
             raise TrackingError("NCC needs a patch with nonzero contrast")
-        return centered / norm, norm
+        return centered / norm
 
-    def _scale(self, count: int) -> float:
-        # Averaging K squared distances scales each residual by 1/√K.
-        return self.channels ** -0.5
+    def _scale(self, unit: Tensor) -> float:
+        # Average the squared distances across independently normalized columns.
+        return unit.shape[1] ** -0.5
 
-    def template_jacobian(self, template, J_image_T):
-        unit, norm = self._normalize(template)
-        return self._scale(len(template)) * project(unit, norm, J_image_T)
+    def residual(self, template: Tensor, current: Tensor) -> Tensor:
+        reference = self._normalize(template)
+        unit = self._normalize(current)
+        return self._scale(unit) * (unit - reference)
 
-    def linearize(self, template, current, J_image=None, *, template_units=False):
-        reference, template_norm = self._normalize(template)
-        unit, current_norm = self._normalize(current)
-        scale = self._scale(len(template))
-        residual = scale * (unit - reference).flatten()
-        if J_image is None:
-            return residual, None
-
-        # IALK still projects onto the current tangent, but in template intensity units.
-        norm = template_norm if template_units else current_norm
-        return residual, scale * project(unit, norm, J_image)
+    def contrast_ratio(self, template: Tensor, current: Tensor) -> Tensor:
+        """Convert template intensity changes to current units, one gain per column."""
+        # Equal patch sizes make the ratio of standard deviations the ratio of centered norms.
+        template_std = self._columns(template).std(dim=0, correction=0)
+        current_std = self._columns(current).std(dim=0, correction=0)
+        return current_std / template_std

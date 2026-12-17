@@ -9,4 +9,8 @@ class RSCV(SCV):
     $$
     """
 
-    condition_on_current = True
+    # Bin assignments depend on the current patch.
+    reuse_template_jacobian = False
+
+    def residual(self, template, current):
+        return self._center(current, current - template)

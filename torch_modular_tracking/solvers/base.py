@@ -3,16 +3,14 @@ from math import isfinite
 import torch
 from torch import Tensor, nn
 
-from ..appearance import Appearance
+from ..appearance import Appearance, fast_jacfwd, jacfwd
 from ..errors import TrackingError
 from ..ops.projective import shift_origin
 from ..ops.sampling import in_frame, sample, sample_with_gradient
 from ..warps import Homography, Warp
 
 
-def image_jacobian(gradient: Tensor, J_warp: Tensor) -> Tensor:
-    """(N, K, 2) @ (N, 2, D) → (N*K, D), in the sampler's point-major order."""
-    return (gradient @ J_warp).flatten(0, 1)
+_AUTODIFF = {"jacfwd": jacfwd, "fast_jacfwd": fast_jacfwd}
 
 
 def balanced_qr(J: Tensor) -> tuple[Tensor, Tensor]:
@@ -41,8 +39,9 @@ def solve(J: Tensor, b: Tensor) -> Tensor:
 class Solver(nn.Module):
     """Align a fixed template to a grayscale or RGB frame by refining the warp state.
 
-    N reference points give N*K scalar observations, interleaved by point.
-    All K channels at one point share the same geometric derivative.
+    At N sites with C channels, the image Jacobian is (N, C, 2) @ (N, 2, D).
+    All C channels at one site share the same geometric derivative.
+    Use autodiff="fast_jacfwd" to propagate its columns directly through the residual.
 
     Homographies use the mean reference point as the solver origin by default.
     Set center_target=False to solve directly in image coordinates.
@@ -62,6 +61,7 @@ class Solver(nn.Module):
         max_iters: int = 30,
         epsilon: float = 0.01,
         center_target: bool = True,
+        autodiff: str = "jacfwd",
     ) -> None:
         super().__init__()
         if type(max_iters) is not int or max_iters < 1:
@@ -70,52 +70,78 @@ class Solver(nn.Module):
             raise ValueError("epsilon must be a nonnegative finite pixel distance")
         if not isinstance(center_target, bool):
             raise ValueError("center_target must be a boolean")
+        if not isinstance(autodiff, str) or autodiff not in _AUTODIFF:
+            raise ValueError("autodiff must be 'jacfwd' or 'fast_jacfwd'")
+        self.differentiate = _AUTODIFF[autodiff]
         self.appearance = appearance
         self.warp = warp
         self.max_iters = max_iters
         self.epsilon = epsilon
         self.center_target = center_target
-        self.register_buffer("center", None, persistent=False)
 
-    def prepare_template(self, frame: Tensor, points: Tensor) -> Tensor:
-        """Sample in image pixels, then differentiate in the solver coordinates X."""
+    def local_system(self, template: Tensor, current: Tensor, J_image: Tensor) -> tuple[Tensor, Tensor]:
+        """Return r and A for ½‖r + Aδ‖².
+
+        Use the model's analytical Jacobian or local approximation when supplied.
+        Otherwise differentiate its residual along the columns of J_image.
+        """
+        if self.appearance.local_system is not None:
+            return self.appearance.local_system(template, current, J_image)
+        return self.differentiate(self.appearance.residual, template, current, J_image)
+
+    def prepare_reference(self, frame: Tensor, points: Tensor) -> dict[str, Tensor]:
+        """Sample in image pixels and prepare all fixed terms in solver coordinates X."""
         if self.needs_template_gradient:
             template, gradient_T = sample_with_gradient(frame, points)
         else:
             template, gradient_T = sample(frame, points), None
 
-        center = None
+        reference = {"points": points, "template": template}
+        X = points
         if self.center_target and isinstance(self.warp, Homography):
             center = points.mean(dim=0)
-        X = points if center is None else points - center
-        self._cache_derivatives(X, template, gradient_T)
-        self.center = center
-        return template
+            reference["center"] = center
+            X = points - center
+        reference.update(self._reference_derivatives(X, template, gradient_T))
+        return reference
 
-    def _cache_derivatives(self, X: Tensor, template: Tensor, gradient_T: Tensor | None) -> None:
-        """Keep the fixed terms of this solver's step. FALK needs none."""
+    def _reference_derivatives(
+        self, X: Tensor, template: Tensor, gradient_T: Tensor | None
+    ) -> dict[str, Tensor]:
+        """Return the fixed derivatives used by step(). FALK needs none."""
+        return {}
 
     def _template_jacobians(self, X: Tensor, template: Tensor, gradient_T: Tensor):
         """Propagate a compositional increment at identity as far as the template allows."""
         J_identity = self.warp.jacobian(X, self.warp.identity(X))
-        J_image_T = image_jacobian(gradient_T, J_identity)
-        J_residual_T = self.appearance.template_jacobian(template, J_image_T)
+        J_image_T = gradient_T @ J_identity
+        J_residual_T = None
+        if self.appearance.reuse_template_jacobian:
+            # At a match C = T, only the current argument is perturbed.
+            _, J_residual_T = self.local_system(template, template, J_image_T)
         return J_identity, J_image_T, J_residual_T
 
     def step(
-        self, points: Tensor, state: Tensor, template: Tensor, current: Tensor, gradient: Tensor | None
+        self,
+        points: Tensor,
+        state: Tensor,
+        reference: dict[str, Tensor],
+        current: Tensor,
+        gradient: Tensor | None,
     ) -> Tensor:
-        """Refine the pixel motion using the current samples."""
+        """Refine the pose using points and state relative to the solver origin."""
         raise NotImplementedError
 
-    def forward(self, frame: Tensor, points: Tensor, template: Tensor, state: Tensor) -> Tensor:
-        """Refine the starting pixel pose against the fixed template."""
-        center = self.center
-        X = points if center is None else points - center
+    def forward(self, frame: Tensor, reference: dict[str, Tensor], state: Tensor) -> Tensor:
+        """Refine a pixel pose against a reference returned by prepare_reference()."""
+        points = reference["points"]
+        center = reference.get("center")
         if center is not None:
+            X = points - center
             H = self.warp.to_matrix(state)
             pose = self.warp.from_matrix(shift_origin(H, center))
         else:
+            X = points
             pose = state
 
         def pixels(p: Tensor) -> Tensor:
@@ -134,7 +160,7 @@ class Solver(nn.Module):
                 current, gradient = sample(frame, warped_points), None
 
             try:
-                pose = self.step(X, pose, template, current, gradient)
+                pose = self.step(X, pose, reference, current, gradient)
             except torch.linalg.LinAlgError as exc:
                 raise TrackingError("could not solve the motion update") from exc
 

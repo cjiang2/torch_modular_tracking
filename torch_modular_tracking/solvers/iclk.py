@@ -9,23 +9,22 @@ class ICLK(Solver):
     needs_template_gradient = True
     needs_current_gradient = False
 
-    def _cache_derivatives(self, X, template, gradient_T):
+    def _reference_derivatives(self, X, template, gradient_T):
         _, J_image_T, J_residual_T = self._template_jacobians(X, template, gradient_T)
-        gain = None
-        if J_residual_T is not None:
-            # J = QR → J⁺ = R⁻¹Qᵀ. Only a matrix-vector product remains per step.
-            Q, R = balanced_qr(J_residual_T)
-            gain = torch.linalg.solve_triangular(R, Q.T, upper=True)
-            J_image_T = None
-        self.register_buffer("gain", gain, persistent=False)
-        self.register_buffer("J_image_T", J_image_T, persistent=False)
+        if J_residual_T is None:
+            return {"J_image_T": J_image_T}
+        # J = QR → J⁺ = R⁻¹Qᵀ. Only a matrix-vector product remains per step.
+        Q, R = balanced_qr(J_residual_T)
+        gain = torch.linalg.solve_triangular(R, Q.T, upper=True)
+        return {"gain": gain}
 
-    def step(self, points, state, template, current, gradient):
+    def step(self, points, state, reference, current, gradient):
         # The template moves: minimize ‖r − J_residual delta‖².
-        if self.gain is not None:
-            residual, _ = self.appearance.linearize(template, current)
-            delta = self.gain @ residual
+        template = reference["template"]
+        if "gain" in reference:
+            residual = self.appearance.residual(template, current).flatten()
+            delta = reference["gain"] @ residual
         else:
-            residual, J_residual = self.appearance.linearize(template, current, self.J_image_T)
+            residual, J_residual = self.local_system(template, current, reference["J_image_T"])
             delta = solve(J_residual, residual)
         return self.warp.compose(state, self.warp.inverse(delta))

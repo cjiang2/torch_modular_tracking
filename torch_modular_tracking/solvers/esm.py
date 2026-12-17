@@ -1,5 +1,5 @@
 from ..warps import Homography
-from .base import Solver, image_jacobian, solve
+from .base import Solver, solve
 
 
 class ESM(Solver):
@@ -15,23 +15,24 @@ class ESM(Solver):
             raise ValueError("exponential ESM requires a homography")
         self.exponential = exponential
 
-    def _cache_derivatives(self, X, template, gradient_T):
+    def _reference_derivatives(self, X, template, gradient_T):
         J_identity, J_image_T, J_residual_T = self._template_jacobians(X, template, gradient_T)
-        self.register_buffer("J_identity", J_identity, persistent=False)
-        self.register_buffer("J_residual_T", J_residual_T, persistent=False)
-        self.register_buffer("J_image_T", J_image_T if J_residual_T is None else None, persistent=False)
+        if J_residual_T is None:
+            return {"J_identity": J_identity, "J_image_T": J_image_T}
+        return {"J_identity": J_identity, "J_residual_T": J_residual_T}
 
-    def step(self, points, state, template, current, gradient):
-        J_warp = self.warp.right_jacobian(points, state, self.J_identity)
-        J_image = image_jacobian(gradient, J_warp)
+    def step(self, points, state, reference, current, gradient):
+        template = reference["template"]
+        J_warp = self.warp.right_jacobian(points, state, reference["J_identity"])
+        J_image = gradient @ J_warp
 
-        if self.J_residual_T is not None:
-            residual, J_residual = self.appearance.linearize(template, current, J_image)
-            J_esm = 0.5 * (self.J_residual_T + J_residual)
+        if "J_residual_T" in reference:
+            residual, J_residual = self.local_system(template, current, J_image)
+            J_esm = 0.5 * (reference["J_residual_T"] + J_residual)
         else:
             # Pair-dependent weights must apply to both image derivatives equally.
-            J_mean = 0.5 * (self.J_image_T + J_image)
-            residual, J_esm = self.appearance.linearize(template, current, J_mean)
+            J_mean = 0.5 * (reference["J_image_T"] + J_image)
+            residual, J_esm = self.local_system(template, current, J_mean)
 
         delta = solve(J_esm, -residual)
         if self.exponential:

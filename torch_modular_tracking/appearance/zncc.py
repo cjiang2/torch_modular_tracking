@@ -9,5 +9,5 @@ class ZNCC(NCC):
     $$
     """
 
-    def _scale(self, count: int) -> float:
-        return count**0.5
+    def _scale(self, unit) -> float:
+        return unit.numel()**0.5

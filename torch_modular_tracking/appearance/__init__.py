@@ -1,4 +1,4 @@
-from .base import Appearance
+from .base import Appearance, fast_jacfwd, jacfwd
 from .ccre import CCRE
 from .charbonnier import Charbonnier
 from .geman_mcclure import GemanMcClure
@@ -17,4 +17,5 @@ from .zncc import ZNCC
 __all__ = [
     "Appearance", "SSD", "NCC", "PerChannelNCC", "ZNCC", "SPSS", "SSIM", "SCV",
     "RSCV", "SAD", "Charbonnier", "GemanMcClure", "KLD", "MI", "CCRE",
+    "jacfwd", "fast_jacfwd",
 ]

@@ -11,8 +11,7 @@ class SSD(Appearance):
     $$
     """
 
-    def template_jacobian(self, template, J_image_T):
-        return J_image_T
+    reuse_template_jacobian = True
 
-    def linearize(self, template, current, J_image=None, *, template_units=False):
-        return current - template, J_image
+    def residual(self, template, current):
+        return current - template

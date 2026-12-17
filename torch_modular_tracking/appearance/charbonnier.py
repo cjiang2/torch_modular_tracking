@@ -2,7 +2,7 @@ from math import isfinite
 
 from torch import Tensor
 
-from .base import Appearance
+from .base import Appearance, check_patches, jacobian_rows
 
 
 class Charbonnier(Appearance):
@@ -19,14 +19,15 @@ class Charbonnier(Appearance):
             raise ValueError("epsilon must be positive and finite")
         self.epsilon = epsilon
 
-    def cost(self, template: Tensor, current: Tensor) -> Tensor:
+    def forward(self, template: Tensor, current: Tensor) -> Tensor:
+        check_patches(template, current)
         squared = (current - template).square()
+        smooth = (squared + self.epsilon**2).sqrt()
         # Rationalize the difference to retain small errors near a match.
-        return (squared / ((squared + self.epsilon**2).sqrt() + self.epsilon)).sum()
+        return (squared / (smooth + self.epsilon)).sum()
 
-    def linearize(self, template, current, J_image=None, *, template_units=False):
+    def local_system(self, template, current, J_image):
         error = current - template
-        weight = (error.square() + self.epsilon**2).pow(-0.25)
-        residual = weight * error
-        J_residual = None if J_image is None else weight[:, None] * J_image
-        return residual, J_residual
+        sqrt_weight = (error.square() + self.epsilon**2).pow(-0.25)
+        residual = (sqrt_weight * error).flatten()
+        return residual, jacobian_rows(sqrt_weight[..., None] * J_image)

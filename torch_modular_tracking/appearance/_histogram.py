@@ -23,8 +23,8 @@ class HistogramAppearance(Appearance):
     def _soft_bins(
         self, template: Tensor, current: Tensor, *, derivatives=False
     ) -> tuple[Tensor, Tensor | None]:
-        """Return (2, N, bins) weights and optional slopes on a common intensity axis."""
-        values = torch.stack((template, current))
+        """Return (2, N*C, bins) weights and optional slopes on a common intensity axis."""
+        values = torch.stack((template.flatten(), current.flatten()))
         if self.value_range is None:
             # Use the same bins in either order. Whole-unit bounds stay fixed
             # under small intensity changes and give [0, 1] for unit images.
