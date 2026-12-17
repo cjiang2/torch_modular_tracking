@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "torch-modular-tracking"
+version = "0.1.0"
+description = "A minimal PyTorch port of the Modular Tracking Framework for registration-based motion tracking"
+requires-python = ">=3.10"
+dependencies = ["torch>=2.0", "numpy", "PyYAML>=6"]
+
+[project.optional-dependencies]
+demo = ["torchvision>=0.15", "opencv-python>=4", "imageio-ffmpeg>=0.5"]
+all = ["torch-modular-tracking[demo]"]
+
+[tool.setuptools.packages.find]
+include = ["torch_modular_tracking", "torch_modular_tracking.*"]
