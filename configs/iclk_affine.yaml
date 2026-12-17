@@ -1,0 +1,5 @@
+# ICLK without the two projective degrees of freedom.
+appearance: ssd
+solver: {name: iclk, max_iters: 30, epsilon: 0.01}
+warp: affine
+resolution: [50, 50]

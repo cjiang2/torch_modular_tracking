@@ -1,0 +1,5 @@
+# Benhimane & Malis (IROS 2004): SSD, mean Jacobian, exp(sl(3)) increment.
+appearance: ssd
+solver: {name: esm, exponential: true, max_iters: 30, epsilon: 0.01}
+warp: homography
+resolution: [50, 50]

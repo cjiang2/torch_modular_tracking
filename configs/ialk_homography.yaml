@@ -1,0 +1,5 @@
+# Inverse additive Lucas–Kanade (transport the template gradient).
+appearance: ssd
+solver: {name: ialk, max_iters: 30, epsilon: 0.01}
+warp: homography
+resolution: [50, 50]

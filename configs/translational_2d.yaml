@@ -1,0 +1,7 @@
+appearance: ssd
+solver:
+  name: falk
+  max_iters: 30
+  epsilon: 0.01  # RMS motion of the samples, in pixels
+warp: translation
+resolution: [50, 50]  # columns, rows

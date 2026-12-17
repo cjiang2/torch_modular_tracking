@@ -1,0 +1,7 @@
+appearance: ncc
+solver:
+  name: esm
+  max_iters: 20
+  epsilon: 0.01  # RMS sample displacement in pixels
+warp: ist  # isotropic scale and translation
+resolution: [60, 60]

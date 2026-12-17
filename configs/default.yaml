@@ -1,0 +1,8 @@
+# Demo default: ESM with NCC and a direct homography increment.
+appearance: ncc
+solver:
+  name: esm
+  max_iters: 20
+  epsilon: 0.01  # RMS sample displacement in pixels
+warp: homography
+resolution: [60, 60]

@@ -1,0 +1,5 @@
+# Inverse compositional Lucas–Kanade.
+appearance: ssd
+solver: {name: iclk, max_iters: 30, epsilon: 0.01}
+warp: homography
+resolution: [50, 50]
